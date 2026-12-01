@@ -45,6 +45,7 @@ import { TelegramMessagesHub, TelegramChatRoom } from './components/TelegramMess
 import AdminUserManager, { PlatformLimits } from './components/AdminUserManager';
 import { DealsView, CreateDealView } from './components/DealsWorkspace';
 import ConfirmDialog from './components/ConfirmDialog';
+import { HoldToSignControl, HoldToSignModal } from './components/HoldToSignControl';
 import PrintableDocumentModal, { PrintableReceiptData } from './components/PrintableDocumentModal';
 import OnboardingTutorialModal from './components/OnboardingTutorialModal';
 import RulesAndHelpCenter from './components/RulesAndHelpCenter';
@@ -3246,8 +3247,23 @@ function EscrowBalanceCard({
     });
   };
 
+  const formattedAvailable = availableBalance.toLocaleString();
+  const heroDigitsLen = formattedAvailable.length;
+  const heroSizeClass =
+    heroDigitsLen > 14
+      ? 'text-[1.22rem] sm:text-[1.45rem]'
+      : heroDigitsLen > 11
+      ? 'text-[1.38rem] sm:text-[1.6rem]'
+      : 'text-[1.65rem] sm:text-[1.85rem]';
+
+  const formattedTotal = walletBalance.toLocaleString();
+  const formattedLocked = lockedBalance.toLocaleString();
+  const formattedPending = pendingWithdrawTotal.toLocaleString();
+  const maxSubLen = Math.max(formattedTotal.length, formattedLocked.length, formattedPending.length);
+  const subNumClass = maxSubLen > 11 ? 'text-[11px]' : 'text-xs';
+
   return (
-    <div className="relative w-full max-w-[324px] sm:max-w-[340px] mx-auto py-2 [perspective:1100px]">
+    <div className="relative w-full max-w-[440px] mx-auto py-2 [perspective:1100px]">
       {/* Levitating Cast Floor Shadow */}
       <div
         aria-hidden="true"
@@ -3284,7 +3300,7 @@ function EscrowBalanceCard({
           rotateY: { type: 'spring', stiffness: 260, damping: 24 },
         }}
         whileHover={{ scale: 1.01 }}
-        className={`group relative overflow-hidden rounded-[12px] border border-slate-200/25 px-4 py-3.5 text-white backdrop-blur-xl shadow-[0_20px_42px_-16px_rgba(8,13,26,0.72),inset_0_1px_1px_rgba(255,255,255,0.34)] [transform-style:preserve-3d] ${
+        className={`group relative overflow-hidden rounded-[14px] border border-slate-200/25 px-4 sm:px-5 py-4 text-white backdrop-blur-xl shadow-[0_20px_42px_-16px_rgba(8,13,26,0.72),inset_0_1px_1px_rgba(255,255,255,0.34)] [transform-style:preserve-3d] ${
           onCardClick ? 'cursor-pointer' : ''
         }`}
         style={{
@@ -3307,7 +3323,7 @@ function EscrowBalanceCard({
         />
 
         <div className="relative z-10">
-          {/* Top Header: Frosted Shield Emblem + Mianji Identity + Glass Quick Controls */}
+          {/* Top Header */}
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
               <div
@@ -3318,11 +3334,11 @@ function EscrowBalanceCard({
               </div>
 
               <div className="min-w-0">
-                <span className="text-xs font-black tracking-tight text-white block truncate">
+                <span className="text-xs font-black tracking-tight text-white block whitespace-nowrap">
                   کیف پول امانی میانجی
                 </span>
-                <span className="text-[10px] font-medium text-slate-300/80 block truncate">
-                  تضمین امن کارفرما و فریلنسر
+                <span className="text-[10px] font-medium text-slate-300/85 block whitespace-nowrap">
+                  تضمین امن کارفرما و مجری
                 </span>
               </div>
             </div>
@@ -3341,58 +3357,71 @@ function EscrowBalanceCard({
                 <button
                   type="button"
                   onClick={onCardClick}
-                  className="h-7 px-2 rounded-lg bg-white/[0.07] hover:bg-white/[0.15] backdrop-blur-md border border-slate-200/20 text-[11px] font-bold text-slate-200 hover:text-white flex items-center gap-0.5 transition-colors whitespace-nowrap active:scale-95"
+                  className="h-7 px-2.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.15] backdrop-blur-md border border-slate-200/20 text-[11px] font-bold text-slate-200 hover:text-white flex items-center gap-0.5 transition-colors whitespace-nowrap active:scale-95"
                 >
-                  <span>گردش</span>
+                  <span>گردش حساب</span>
                   <ChevronLeft size={12} />
                 </button>
               )}
             </div>
           </div>
 
-          {/* Center Hero Balance */}
-          <div className="mt-3">
-            <span className="text-[10.5px] font-semibold text-slate-400 block">
-              موجودی قابل برداشت
+          {/* Center Hero Balance: Guaranteed Single Line */}
+          <div className="mt-3.5">
+            <span className="text-[10.5px] font-semibold text-slate-400 block whitespace-nowrap">
+              موجودی آزاد و قابل برداشت
             </span>
-            <div className="mt-0.5 flex items-baseline gap-1.5 flex-wrap">
-              <span className="text-[1.6rem] sm:text-[1.75rem] font-black text-white tabular-nums tracking-tight leading-none drop-shadow-[0_2px_10px_rgba(0,0,0,0.35)]">
-                {hideBalance ? '••••••••' : availableBalance.toLocaleString()}
+            <div className="mt-1 flex items-baseline gap-1.5 flex-nowrap overflow-x-auto scrollbar-hide">
+              <span className={`${heroSizeClass} font-black text-white tabular-nums tracking-tight leading-none whitespace-nowrap drop-shadow-[0_2px_10px_rgba(0,0,0,0.35)]`}>
+                {hideBalance ? '••••••••' : formattedAvailable}
               </span>
-              <span className="text-[11px] font-bold text-emerald-300/90">تومان</span>
+              <span className="text-[11px] font-bold text-emerald-300/95 whitespace-nowrap shrink-0">تومان</span>
             </div>
           </div>
 
-          {/* Clean Unboxed Hairline Breakdown Strip */}
-          <div className="mt-2.5 pt-2 border-t border-white/15 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10.5px]">
-            <div className="flex items-center gap-1">
-              <span className="text-slate-400 font-medium">کل کیف پول</span>
-              <span className="font-black text-white tabular-nums">
-                {hideBalance ? '••••' : `${walletBalance.toLocaleString()} ت`}
+          {/* Clear Unboxed Breakdown Grid: Each Balance On Its Own Single Line */}
+          <div className="mt-3 pt-3 border-t border-white/15 grid grid-cols-2 gap-2.5">
+            <div className="rounded-xl bg-white/[0.05] border border-white/10 px-3 py-2 min-w-0">
+              <span className="text-[10px] text-slate-300/80 font-medium block whitespace-nowrap">
+                کل موجودی کیف پول
               </span>
+              <div className="mt-0.5 flex items-baseline gap-1 flex-nowrap">
+                <span className={`${subNumClass} font-black text-white tabular-nums whitespace-nowrap`}>
+                  {hideBalance ? '••••' : formattedTotal}
+                </span>
+                <span className="text-[9.5px] font-bold text-slate-300/80 whitespace-nowrap shrink-0">تومان</span>
+              </div>
             </div>
-            <span aria-hidden="true" className="text-white/25">·</span>
-            <div className="flex items-center gap-1">
-              <span className="text-slate-400 font-medium">ضمانت معاملات جاری</span>
-              <span className="font-black text-emerald-300 tabular-nums">
-                {hideBalance ? '••••' : `${lockedBalance.toLocaleString()} ت`}
+
+            <div className="rounded-xl bg-white/[0.05] border border-white/10 px-3 py-2 min-w-0">
+              <span className="text-[10px] text-slate-300/80 font-medium block whitespace-nowrap">
+                در ضمانت قراردادها
               </span>
+              <div className="mt-0.5 flex items-baseline gap-1 flex-nowrap">
+                <span className={`${subNumClass} font-black text-emerald-300 tabular-nums whitespace-nowrap`}>
+                  {hideBalance ? '••••' : formattedLocked}
+                </span>
+                <span className="text-[9.5px] font-bold text-emerald-300/75 whitespace-nowrap shrink-0">تومان</span>
+              </div>
             </div>
+
             {pendingWithdrawTotal > 0 && (
-              <>
-                <span aria-hidden="true" className="text-white/25">·</span>
-                <div className="flex items-center gap-1">
-                  <span className="text-slate-400 font-medium">در صف برداشت</span>
-                  <span className="font-black text-amber-200 tabular-nums">
-                    {hideBalance ? '••••' : `${pendingWithdrawTotal.toLocaleString()} ت`}
+              <div className="col-span-2 rounded-xl bg-amber-400/10 border border-amber-300/25 px-3 py-1.5 flex items-center justify-between gap-2">
+                <span className="text-[10.5px] text-amber-200/90 font-semibold whitespace-nowrap">
+                  مبلغ رزروشده در صف برداشت
+                </span>
+                <div className="flex items-baseline gap-1 flex-nowrap">
+                  <span className={`${subNumClass} font-black text-amber-200 tabular-nums whitespace-nowrap`}>
+                    {hideBalance ? '••••' : formattedPending}
                   </span>
+                  <span className="text-[9.5px] font-bold text-amber-200/80 whitespace-nowrap shrink-0">تومان</span>
                 </div>
-              </>
+              </div>
             )}
           </div>
 
-          {/* High-End Glass Action Buttons: Subtle Green Glow Gradient on Primary */}
-          <div className="grid grid-cols-2 gap-2 mt-3" onClick={(e) => e.stopPropagation()}>
+          {/* High-End Glass Action Buttons */}
+          <div className="grid grid-cols-2 gap-2 mt-3.5" onClick={(e) => e.stopPropagation()}>
             <button
               type="button"
               onClick={onDeposit}
@@ -3576,7 +3605,7 @@ function DashboardView({
               </div>
               <div className="min-w-0">
                 <span className="text-xs font-black block whitespace-nowrap">معامله جدید</span>
-                <span className="text-[10px] text-white/85 block truncate">قرارداد امانی</span>
+                <span className="text-[10px] text-white/85 block whitespace-nowrap">قرارداد امانی</span>
               </div>
             </button>
 
@@ -3591,7 +3620,7 @@ function DashboardView({
               </div>
               <div className="min-w-0">
                 <span className="text-xs font-black text-slate-900 dark:text-white block whitespace-nowrap">اسکن و امضا</span>
-                <span className="text-[10px] text-slate-500 dark:text-slate-300/80 block truncate">QR یا کد معامله</span>
+                <span className="text-[10px] text-slate-500 dark:text-slate-300/80 block whitespace-nowrap">QR یا کد معامله</span>
               </div>
             </button>
 
@@ -3605,7 +3634,7 @@ function DashboardView({
               </div>
               <div className="min-w-0">
                 <span className="text-xs font-black text-slate-900 dark:text-white block whitespace-nowrap">مخاطبین من</span>
-                <span className="text-[10px] text-slate-500 dark:text-slate-300/80 block truncate">طرف‌های مطمئن</span>
+                <span className="text-[10px] text-slate-500 dark:text-slate-300/80 block whitespace-nowrap">طرف‌های مطمئن</span>
               </div>
             </button>
 
@@ -3619,7 +3648,7 @@ function DashboardView({
               </div>
               <div className="min-w-0">
                 <span className="text-xs font-black text-slate-900 dark:text-white block whitespace-nowrap">قوانین و راهنما</span>
-                <span className="text-[10px] text-slate-500 dark:text-slate-300/80 block truncate">تور و سوالات متداول</span>
+                <span className="text-[10px] text-slate-500 dark:text-slate-300/80 block whitespace-nowrap">راهنمای قرارداد</span>
               </div>
             </button>
           </div>
@@ -3629,7 +3658,7 @@ function DashboardView({
             <div className="rounded-2xl bg-white/70 dark:bg-[#1E222B]/65 backdrop-blur-xl border border-[#CBD8E8]/85 dark:border-[#394253]/80 overflow-hidden">
               <div className="px-4 py-3 border-b border-[#DCE5F0]/80 dark:border-[#303746]/80 flex items-center justify-between gap-2">
                 <span className="text-xs font-black text-slate-900 dark:text-white">نیازمند پیگیری سریع</span>
-                <span className="text-[11px] font-bold text-slate-500 dark:text-slate-300/80 tabular-nums">
+                <span className="text-[11px] font-bold text-slate-500 dark:text-slate-300/80 tabular-nums whitespace-nowrap">
                   {attentionItems.length} مورد اولویت‌دار
                 </span>
               </div>
@@ -3646,15 +3675,15 @@ function DashboardView({
                       }}
                       className="w-full px-4 py-3.5 text-right flex items-center justify-between gap-3 hover:bg-white/60 dark:hover:bg-[#272C38]/70 transition-colors"
                     >
-                      <div className="min-w-0 space-y-0.5">
-                        <p className="text-xs font-black text-slate-900 dark:text-white truncate">{contract.title}</p>
-                        <p className={`text-[11px] font-bold truncate ${meta.toneClass}`}>
+                      <div className="min-w-0 space-y-0.5 flex-1">
+                        <p className="text-xs font-black text-slate-900 dark:text-white leading-snug">{contract.title}</p>
+                        <p className={`text-[11px] font-bold leading-snug ${meta.toneClass}`}>
                           {getAttentionHint(contract, status)}
                         </p>
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
-                        <span className="text-[11px] font-bold text-slate-500 dark:text-slate-300/80 tabular-nums hidden sm:inline">
-                          {Number(contract.amount || 0).toLocaleString()} ت
+                        <span className="text-[11px] font-bold text-slate-500 dark:text-slate-300/80 tabular-nums whitespace-nowrap hidden sm:inline">
+                          {Number(contract.amount || 0).toLocaleString()} تومان
                         </span>
                         <ChevronLeft size={16} className="text-slate-400 dark:text-slate-400" />
                       </div>
@@ -3707,13 +3736,13 @@ function DashboardView({
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2 px-1">
               <h2 className="text-sm md:text-base font-black text-slate-900 dark:text-white">معاملات اخیر</h2>
-              <div className="flex items-center gap-1 p-1 rounded-xl bg-white/60 dark:bg-[#191C23]/70 backdrop-blur-xl border border-[#CBD8E8]/80 dark:border-[#343B4A]/80">
+              <div className="flex items-center gap-1 p-1 rounded-xl bg-white/60 dark:bg-[#191C23]/70 backdrop-blur-xl border border-[#CBD8E8]/80 dark:border-[#343B4A]/80 overflow-x-auto max-w-full scrollbar-hide">
                 {filterTabs.map((tab) => (
                   <button
                     key={tab.id}
                     type="button"
                     onClick={() => setDealFilter(tab.id)}
-                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-black transition-colors whitespace-nowrap tabular-nums ${
+                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-black transition-colors whitespace-nowrap shrink-0 tabular-nums ${
                       dealFilter === tab.id
                         ? 'bg-[#3390EC]/12 dark:bg-[#3390EC]/25 text-[#227AD3] dark:text-[#66B5FF] border border-[#3390EC]/25'
                         : 'bg-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 border border-transparent'
@@ -3788,40 +3817,40 @@ function DashboardView({
           {/* Escrow Activity Summary */}
           <div className="rounded-2xl bg-white/70 dark:bg-[#1E222B]/65 backdrop-blur-xl border border-[#CBD8E8]/85 dark:border-[#394253]/80 overflow-hidden">
             <div className="p-4 border-b border-[#DCE5F0]/80 dark:border-[#303746]/80">
-              <span className="text-[11px] font-bold text-slate-500 dark:text-slate-300/80 block">
+              <span className="text-[11px] font-bold text-slate-500 dark:text-slate-300/80 block whitespace-nowrap">
                 حجم معاملات جاری
               </span>
-              <div className="flex items-baseline gap-1.5 mt-1">
-                <span className="text-2xl font-black text-slate-900 dark:text-white tabular-nums">
+              <div className="flex items-baseline gap-1.5 mt-1 flex-nowrap overflow-x-auto scrollbar-hide">
+                <span className={`${activeVolume.toLocaleString().length > 11 ? 'text-lg' : 'text-2xl'} font-black text-slate-900 dark:text-white tabular-nums whitespace-nowrap`}>
                   {activeVolume.toLocaleString()}
                 </span>
-                <span className="text-xs font-bold text-slate-500 dark:text-slate-400">تومان</span>
+                <span className="text-xs font-bold text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">تومان</span>
               </div>
             </div>
 
             <div className="divide-y divide-[#DCE5F0]/75 dark:divide-[#303746]/75 text-xs">
-              <div className="px-4 py-3 flex items-center justify-between">
+              <div className="px-4 py-3 flex items-center justify-between gap-2">
                 <span className="font-bold text-slate-600 dark:text-slate-300">در حال اجرا و تحویل</span>
-                <span className="font-black text-[#3390EC] dark:text-[#5CB0FF] tabular-nums">
+                <span className="font-black text-[#3390EC] dark:text-[#5CB0FF] tabular-nums whitespace-nowrap shrink-0">
                   {activeExecutionItems.length} مورد
                 </span>
               </div>
-              <div className="px-4 py-3 flex items-center justify-between">
+              <div className="px-4 py-3 flex items-center justify-between gap-2">
                 <span className="font-bold text-slate-600 dark:text-slate-300">در انتظار امضا یا واریز</span>
-                <span className="font-black text-amber-600 dark:text-amber-400 tabular-nums">
+                <span className="font-black text-amber-600 dark:text-amber-400 tabular-nums whitespace-nowrap shrink-0">
                   {pendingItems.length} مورد
                 </span>
               </div>
-              <div className="px-4 py-3 flex items-center justify-between">
+              <div className="px-4 py-3 flex items-center justify-between gap-2">
                 <span className="font-bold text-slate-600 dark:text-slate-300">تکمیل و تسویه‌شده</span>
-                <span className="font-black text-emerald-600 dark:text-emerald-400 tabular-nums">
+                <span className="font-black text-emerald-600 dark:text-emerald-400 tabular-nums whitespace-nowrap shrink-0">
                   {completedCount} مورد
                 </span>
               </div>
               {disputeCount > 0 && (
-                <div className="px-4 py-3 flex items-center justify-between">
+                <div className="px-4 py-3 flex items-center justify-between gap-2">
                   <span className="font-bold text-rose-600 dark:text-rose-400">پرونده در حال داوری</span>
-                  <span className="font-black text-rose-600 dark:text-rose-400 tabular-nums">
+                  <span className="font-black text-rose-600 dark:text-rose-400 tabular-nums whitespace-nowrap shrink-0">
                     {disputeCount} پرونده
                   </span>
                 </div>
@@ -3842,7 +3871,7 @@ function DashboardView({
                 </div>
                 <div className="min-w-0">
                   <span className="text-xs font-black text-slate-900 dark:text-white block">گفتگوهای معاملاتی</span>
-                  <span className="text-[10px] text-slate-500 dark:text-slate-300/80 block truncate">چت قراردادها، فایل‌ها و تماس امن</span>
+                  <span className="text-[10px] text-slate-500 dark:text-slate-300/80 block leading-snug">چت قراردادها، فایل‌ها و تماس امن</span>
                 </div>
               </div>
               <ChevronLeft size={16} className="text-slate-400 shrink-0" />
@@ -3859,7 +3888,7 @@ function DashboardView({
                 </div>
                 <div className="min-w-0">
                   <span className="text-xs font-black text-slate-900 dark:text-white block">بازارچه میانجی</span>
-                  <span className="text-[10px] text-slate-500 dark:text-slate-300/80 block truncate">مشاهده و ثبت خدمات با ضمانت امانی</span>
+                  <span className="text-[10px] text-slate-500 dark:text-slate-300/80 block leading-snug">مشاهده و ثبت خدمات با ضمانت امانی</span>
                 </div>
               </div>
               <ChevronLeft size={16} className="text-slate-400 shrink-0" />
@@ -3876,7 +3905,7 @@ function DashboardView({
                 </div>
                 <div className="min-w-0">
                   <span className="text-xs font-black text-slate-900 dark:text-white block">پشتیبانی آنلاین ۲۴/۷</span>
-                  <span className="text-[10px] text-slate-500 dark:text-slate-300/80 block truncate">ارتباط مستقیم با داوری و تیم پشتیبانی</span>
+                  <span className="text-[10px] text-slate-500 dark:text-slate-300/80 block leading-snug">ارتباط مستقیم با داوری و تیم پشتیبانی</span>
                 </div>
               </div>
               <ChevronLeft size={16} className="text-slate-400 shrink-0" />
@@ -3926,6 +3955,11 @@ function DealDetailView({
     previewText?: string;
     confirmLabel: string;
     tone: 'danger' | 'warning' | 'primary';
+    run: () => Promise<void>;
+  } | null>(null);
+  const [pendingSignAction, setPendingSignAction] = useState<{
+    title: string;
+    actionLabel: string;
     run: () => Promise<void>;
   } | null>(null);
 
@@ -4150,6 +4184,18 @@ function DealDetailView({
         run: async () => {
           await act.action();
           notify('وجه معامله با موفقیت در حساب امانت قفل شد', 'success');
+        },
+      });
+      return;
+    }
+
+    if (act.label.includes('امضا') || act.label.includes('تایید و درخواست پرداخت')) {
+      setPendingSignAction({
+        title: act.label,
+        actionLabel: act.label,
+        run: async () => {
+          await act.action();
+          notify('امضای شما با موفقیت ثبت و وضعیت قرارداد به‌روزرسانی شد', 'success');
         },
       });
       return;
@@ -5095,6 +5141,33 @@ function DealDetailView({
         }}
       />
 
+      <HoldToSignModal
+        open={Boolean(pendingSignAction)}
+        title={pendingSignAction?.title || 'تایید و امضای قرارداد'}
+        contractTitle={contract.title}
+        contractId={contract.contract_id}
+        amount={amountNum}
+        roleLabel={isBuyer ? 'خریدار / کارفرما' : isSeller ? 'فروشنده / مجری' : undefined}
+        deadlineText={contract.deadline ? `${contract.deadline} روز` : undefined}
+        actionLabel={pendingSignAction?.actionLabel || 'امضای دیجیتال قرارداد'}
+        busy={actionBusy}
+        onCancel={() => {
+          if (!actionBusy) setPendingSignAction(null);
+        }}
+        onConfirmSign={async () => {
+          if (!pendingSignAction) return;
+          setActionBusy(true);
+          try {
+            await pendingSignAction.run();
+            setPendingSignAction(null);
+          } catch (e: any) {
+            notify(e?.message || 'خطا در ثبت امضای قرارداد', 'error');
+          } finally {
+            setActionBusy(false);
+          }
+        }}
+      />
+
       <PrintableDocumentModal
         open={showPrintModal}
         mode="contract"
@@ -5185,7 +5258,7 @@ function Sidebar({ isOpen, onClose, user, setView, onLogout, onOpenModal, onOpen
                     {React.cloneElement(item.icon as any, { size: 15 })}
                   </div>
                   <div className="flex-1 text-right min-w-0">
-                    <span className="text-[11px] font-bold block leading-tight truncate">{item.label}</span>
+                    <span className="text-[11px] font-bold block leading-snug">{item.label}</span>
                     {item.badge && <span className="text-[10px] font-black text-[#3390EC] dark:text-[#4FA8F8] tracking-tight mt-0.5 block">{item.badge}</span>}
                   </div>
                 </button>
@@ -5361,10 +5434,10 @@ function DealCard({ contract, onClick }: { contract: Contract; onClick: () => vo
           {theme.icon}
         </div>
         <div className="space-y-1 text-right min-w-0 flex-1">
-          <h3 className={`text-sm font-black text-slate-900 dark:text-white transition-colors truncate ${theme.titleHover}`}>
+          <h3 className={`text-sm font-black text-slate-900 dark:text-white transition-colors leading-snug ${theme.titleHover}`}>
             {contract.title}
           </h3>
-          <span className="text-[11px] font-bold text-slate-500 dark:text-slate-300/80 tabular-nums block">
+          <span className="text-[11px] font-bold text-slate-500 dark:text-slate-300/80 tabular-nums block whitespace-nowrap">
             {Number(contract.amount || 0).toLocaleString()} تومان
           </span>
         </div>
@@ -5375,11 +5448,14 @@ function DealCard({ contract, onClick }: { contract: Contract; onClick: () => vo
 }
 
 function DetailItem({ label, value, unit, color }: any) {
+  const valStr = typeof value === 'string' || typeof value === 'number' ? String(value) : '';
+  const compactClass = valStr.length > 13 ? 'text-xs' : 'text-sm';
   return (
     <div className="p-4 card-obsidian">
-      <span className="text-[9px] font-black text-slate-500 dark:text-slate-300 block mb-1">{label}</span>
-      <div className={`text-sm font-black text-slate-900 dark:text-white ${color || ''}`}>
-        {value} {unit && <span className="text-[10px] text-slate-500 dark:text-slate-300">{unit}</span>}
+      <span className="text-[10px] font-black text-slate-500 dark:text-slate-300 block mb-1 whitespace-nowrap">{label}</span>
+      <div className={`${compactClass} font-black text-slate-900 dark:text-white ${unit ? 'flex items-baseline gap-1 flex-nowrap whitespace-nowrap tabular-nums' : 'leading-snug'} ${color || ''}`}>
+        <span>{value}</span>
+        {unit && <span className="text-[10px] text-slate-500 dark:text-slate-300 whitespace-nowrap shrink-0">{unit}</span>}
       </div>
     </div>
   );
@@ -6141,7 +6217,7 @@ function ContactsView({ setView, notify, onOpenChat }: any) {
   const handleInviteViaSms = async () => {
     const parsedPhone = parseIranMobile(newContact.phone);
     if (!parsedPhone.valid) {
-      notify('لطفاً شماره همراه معتبر (مثل 09123456789 یا +989123456789) وارد کنید', 'error');
+      notify('لطفاً شماره همراه معتبر (مثل 09123456789) وارد کنید', 'error');
       return;
     }
     setInvitingSms(true);
@@ -6182,7 +6258,7 @@ function ContactsView({ setView, notify, onOpenChat }: any) {
   const handleAdd = async () => {
     const parsedPhone = parseIranMobile(newContact.phone);
     if (!newContact.name.trim() || !parsedPhone.valid) {
-      notify('لطفاً نام و شماره تماس معتبر (مثل 09123456789 یا +989123456789) وارد کنید', 'error');
+      notify('لطفاً نام و شماره تماس معتبر (مثل 09123456789) وارد کنید', 'error');
       return;
     }
     const cleanPhone = parsedPhone.local;
@@ -6598,6 +6674,7 @@ function WalletView({ user, setUser, notify, platformLimits, initialAction, onCo
   const [modalMode, setModalMode] = useState<'deposit' | 'withdraw' | null>(null);
   const [amountInput, setAmountInput] = useState('');
   const [refInput, setRefInput] = useState('');
+  const [receiptText, setReceiptText] = useState('');
   const [sourceCardInput, setSourceCardInput] = useState('');
   const [saveCardOnWithdraw, setSaveCardOnWithdraw] = useState(true);
   const [slipImageUrl, setSlipImageUrl] = useState('');
@@ -6644,6 +6721,7 @@ function WalletView({ user, setUser, notify, platformLimits, initialAction, onCo
       setSaveCardOnWithdraw(true);
     } else {
       setRefInput('');
+      setReceiptText('');
       setSourceCardInput('');
     }
     setModalMode(initialAction);
@@ -6928,13 +7006,10 @@ function WalletView({ user, setUser, notify, platformLimits, initialAction, onCo
       return;
     }
     let normalizedDest = refInput.trim();
+    const cleanReceiptText = receiptText.trim();
     if (modalMode === 'deposit') {
-      if (normalizedDest.length < 4) {
-        notify('لطفاً شماره پیگیری یا کد ارجاع بانکی معتبر (حداقل ۴ کاراکتر) وارد کنید', 'error');
-        return;
-      }
-      if (!slipImageUrl) {
-        notify('لطفاً تصویر فیش واریزی خود را پیوست کنید', 'error');
+      if (cleanReceiptText.length < 3 && !slipImageUrl) {
+        notify('لطفاً متن فیش واریزی یا تصویر فیش را ثبت کنید', 'error');
         return;
       }
       if (sourceCardInput.trim() && sourceCardValidation && !sourceCardValidation.valid) {
@@ -6967,7 +7042,8 @@ function WalletView({ user, setUser, notify, platformLimits, initialAction, onCo
         body: JSON.stringify({
           type: modalMode,
           amount: amt,
-          ref_code: normalizedDest || undefined,
+          ref_code: modalMode === 'withdraw' ? normalizedDest : undefined,
+          receipt_text: modalMode === 'deposit' && cleanReceiptText ? cleanReceiptText : undefined,
           card_id: matchedCard?.id,
           holder_name: matchedCard?.holder_name || user?.full_name || undefined,
           save_card: modalMode === 'withdraw' && isWithdrawDestNew && saveCardOnWithdraw,
@@ -7005,6 +7081,7 @@ function WalletView({ user, setUser, notify, platformLimits, initialAction, onCo
         );
         setAmountInput('');
         setRefInput('');
+        setReceiptText('');
         setSourceCardInput('');
         setSlipImageUrl('');
         setModalMode(null);
@@ -7076,7 +7153,7 @@ function WalletView({ user, setUser, notify, platformLimits, initialAction, onCo
       subtitle:
         r.type === 'withdraw' && r.bank_name
           ? `${r.bank_name} • ${r.ref_code || r.ref}`
-          : r.ref_code || r.ref || `شماره پیگیری: ${r.id}`,
+          : r.receipt_text || r.document_note || r.ref_code || r.ref || (r.slip_image_url ? 'فیش تصویری پیوست‌شده' : `شناسه: ${r.id}`),
       contractId: undefined as string | undefined,
       bank_name: r.bank_name,
       holder_name: r.holder_name,
@@ -7180,6 +7257,7 @@ function WalletView({ user, setUser, notify, platformLimits, initialAction, onCo
         walletBalance={walletBalance}
         onDeposit={() => {
           setRefInput('');
+          setReceiptText('');
           setSourceCardInput('');
           setModalMode('deposit');
         }}
@@ -7205,7 +7283,7 @@ function WalletView({ user, setUser, notify, platformLimits, initialAction, onCo
                   {savedCards.length} / 10
                 </span>
               </div>
-              <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+              <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-relaxed">
                 ثبت و مدیریت شماره کارت شتاب یا شبای بانکی برای تسویه سریع و واریز آسان
               </p>
             </div>
@@ -7389,17 +7467,17 @@ function WalletView({ user, setUser, notify, platformLimits, initialAction, onCo
           </span>
         </div>
 
-        <div className="grid grid-cols-2 gap-2.5">
-          <div className="p-3.5 card-obsidian flex items-center justify-between">
-            <span className="text-[11px] font-bold text-slate-500 dark:text-slate-300">مجموع واریز و دریافت</span>
-            <span className="text-xs font-black text-emerald-600 dark:text-emerald-400 tabular-nums">
-              +{txTotals.inflows.toLocaleString()} ت
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div className="p-3.5 card-obsidian flex items-center justify-between gap-2">
+            <span className="text-[11px] font-bold text-slate-500 dark:text-slate-300 whitespace-nowrap">مجموع واریز و دریافت</span>
+            <span className="text-xs font-black text-emerald-600 dark:text-emerald-400 tabular-nums whitespace-nowrap shrink-0" dir="ltr">
+              +{txTotals.inflows.toLocaleString()} تومان
             </span>
           </div>
-          <div className="p-3.5 card-obsidian flex items-center justify-between">
-            <span className="text-[11px] font-bold text-slate-500 dark:text-slate-300">برداشت و قفل امانی</span>
-            <span className="text-xs font-black text-slate-800 dark:text-slate-200 tabular-nums">
-              -{txTotals.outflows.toLocaleString()} ت
+          <div className="p-3.5 card-obsidian flex items-center justify-between gap-2">
+            <span className="text-[11px] font-bold text-slate-500 dark:text-slate-300 whitespace-nowrap">برداشت و قفل امانی</span>
+            <span className="text-xs font-black text-slate-800 dark:text-slate-200 tabular-nums whitespace-nowrap shrink-0" dir="ltr">
+              -{txTotals.outflows.toLocaleString()} تومان
             </span>
           </div>
         </div>
@@ -7469,10 +7547,10 @@ function WalletView({ user, setUser, notify, platformLimits, initialAction, onCo
               return (
                 <div key={tx.id} className="p-4 flex items-center justify-between gap-3">
                   <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="flex items-center gap-2 flex-wrap">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
                       <p className="text-xs font-black text-slate-900 dark:text-white">{tx.title}</p>
                       <span
-                        className={`text-xs font-black tabular-nums ${
+                        className={`text-xs font-black tabular-nums whitespace-nowrap ${
                           isLock
                             ? 'text-amber-600 dark:text-amber-300'
                             : tx.isPositive
@@ -7481,10 +7559,10 @@ function WalletView({ user, setUser, notify, platformLimits, initialAction, onCo
                         }`}
                         dir="ltr"
                       >
-                        {tx.isPositive ? '+' : '-'}{Number(tx.amount).toLocaleString()} ت
+                        {tx.isPositive ? '+' : '-'}{Number(tx.amount).toLocaleString()} تومان
                       </span>
                     </div>
-                    <p className="text-[10px] text-slate-500 dark:text-slate-300 truncate">{tx.subtitle}</p>
+                    <p className="text-[10.5px] text-slate-500 dark:text-slate-300 leading-relaxed">{tx.subtitle}</p>
                     <div className="flex items-center gap-2 text-[9px] text-slate-400 tabular-nums">
                       {tx.rawDate && <span>{formatDateTimeFa(tx.rawDate)}</span>}
                       {tx.contractId && onOpenContract && (
@@ -7827,20 +7905,30 @@ function WalletView({ user, setUser, notify, platformLimits, initialAction, onCo
                     )}
                   </div>
                 )}
-                <input
-                  type="text"
-                  dir="ltr"
-                  placeholder={modalMode === 'deposit' ? 'شماره پیگیری / ارجاع فیش (الزامی)' : 'شماره شبا (IR...) یا کارت ۱۶ رقمی'}
-                  value={refInput}
-                  onChange={(e) =>
-                    setRefInput(
-                      modalMode === 'withdraw'
-                        ? formatCardInputLive(e.target.value)
-                        : normalizeDigits(e.target.value)
-                    )
-                  }
-                  className="input-refined text-center font-sans tabular-nums"
-                />
+                {modalMode === 'withdraw' && (
+                  <input
+                    type="text"
+                    dir="ltr"
+                    placeholder="شماره شبا (IR...) یا کارت ۱۶ رقمی"
+                    value={refInput}
+                    onChange={(e) => setRefInput(formatCardInputLive(e.target.value))}
+                    className="input-refined text-center font-sans tabular-nums"
+                  />
+                )}
+                {modalMode === 'deposit' && (
+                  <div className="space-y-1.5">
+                    <span className="text-[10px] font-bold text-slate-500 dark:text-slate-300 block px-1">
+                      فیش متنی واریزی (در صورت نبود تصویر الزامی است — بدون نیاز به کد ارجاع):
+                    </span>
+                    <textarea
+                      rows={3}
+                      value={receiptText}
+                      onChange={(e) => setReceiptText(e.target.value)}
+                      placeholder="متن پیامک بانکی یا شرح واریز (مثلاً: انتقال ۵۰۰ هزار تومان از کارت ملت به نام...)"
+                      className="w-full p-3 rounded-2xl bg-slate-50 dark:bg-[#0e1420] border border-slate-200 dark:border-white/[0.08] font-sans text-[13px] font-medium text-slate-900 dark:text-white outline-none focus:border-blue-500 resize-none leading-relaxed"
+                    />
+                  </div>
+                )}
                 {modalMode === 'withdraw' && payoutCheck && (
                   <p className={`text-[10px] font-bold text-center ${payoutCheck.valid ? 'text-emerald-500' : 'text-rose-500'}`}>
                     {payoutCheck.valid
@@ -7920,7 +8008,7 @@ function WalletView({ user, setUser, notify, platformLimits, initialAction, onCo
                     {slipImageUrl ? (
                       <div className="p-2.5 rounded-2xl bg-slate-50 dark:bg-[#18202e] border border-slate-200 dark:border-white/[0.08] flex items-center justify-between gap-2">
                         <img src={slipImageUrl} alt="تصویر فیش" className="w-14 h-10 rounded-xl object-cover shrink-0" />
-                        <span className="text-[11px] font-bold text-emerald-500 flex-1 truncate">
+                        <span className="text-[11px] font-bold text-emerald-500 flex-1">
                           {uploadingSlip ? 'در حال تغییر فیش...' : 'تصویر فیش پیوست شد'}
                         </span>
                         <button
@@ -7948,7 +8036,7 @@ function WalletView({ user, setUser, notify, platformLimits, initialAction, onCo
                         className="w-full h-11 rounded-2xl border border-dashed border-slate-300 dark:border-white/[0.08] bg-slate-50 dark:bg-[#18202e] text-xs font-bold text-slate-600 dark:text-slate-200 flex items-center justify-center gap-2 hover:border-blue-500 transition-colors"
                       >
                         <ImageIcon size={15} />
-                        {uploadingSlip ? 'در حال فشرده‌سازی و آپلود...' : 'پیوست تصویر فیش واریزی (الزامی)'}
+                        {uploadingSlip ? 'در حال فشرده‌سازی و آپلود...' : 'پیوست تصویر فیش واریزی (در صورت نبود متن الزامی)'}
                       </button>
                     )}
                   </div>
@@ -7959,7 +8047,7 @@ function WalletView({ user, setUser, notify, platformLimits, initialAction, onCo
                 disabled={
                   submitting ||
                   uploadingSlip ||
-                  (modalMode === 'deposit' && (refInput.trim().length < 4 || !slipImageUrl))
+                  (modalMode === 'deposit' && receiptText.trim().length < 3 && !slipImageUrl)
                 }
                 className="w-full h-14 bg-blue-600 hover:bg-blue-700 text-white border border-white/15 rounded-2xl font-black shadow-lg dark:shadow-[0_8px_24px_-8px_rgba(0,0,0,0.45)] active:scale-95 transition-all disabled:opacity-50"
               >
@@ -8279,7 +8367,7 @@ function ProfileView({ user, setUser, contracts, setView, onLogout, onOpenModal,
           <span className="text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase block">احراز هویت</span>
           <div className="flex items-center gap-1.5">
             <ShieldCheck size={14} className="text-blue-500 shrink-0" fill="currentColor" />
-            <span className="text-xs md:text-sm font-black text-slate-900 dark:text-white truncate">{user?.kyc_status === 'verified' ? 'تایید شده' : 'در بررسی'}</span>
+            <span className="text-xs md:text-sm font-black text-slate-900 dark:text-white whitespace-nowrap">{user?.kyc_status === 'verified' ? 'تایید شده' : 'در بررسی'}</span>
           </div>
         </div>
         <div className="card-refined p-4 space-y-1.5">
@@ -9262,21 +9350,17 @@ function InviteSignModal({
                 </button>
               </div>
             ) : preview.can_claim_and_sign ? (
-              <div className="space-y-2.5">
-                <button
-                  disabled={submitting}
-                  onClick={() => handleAction('join_and_sign')}
-                  className="w-full h-12 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center justify-center gap-2 shadow-lg shadow-emerald-600/25 disabled:opacity-50"
-                >
-                  <CheckCircle2 size={16} />
-                  <span>
-                    {submitting
-                      ? 'در حال ثبت امضا...'
-                      : preview.missing_role !== null
-                      ? 'تایید، عضویت و امضای نهایی قرارداد'
-                      : 'امضا و تایید قرارداد'}
-                  </span>
-                </button>
+              <div className="space-y-3">
+                <HoldToSignControl
+                  label={
+                    preview.missing_role !== null
+                      ? 'نگه دارید: تایید، عضویت و امضای قرارداد'
+                      : 'نگه دارید: تایید و امضای قرارداد'
+                  }
+                  busy={submitting}
+                  busyLabel="در حال ثبت امضای دیجیتال..."
+                  onSign={() => handleAction('join_and_sign')}
+                />
                 {preview.missing_role !== null && ['draft', 'pending_party_b'].includes(normalizeDealStatus(preview.status)) && (
                   <button
                     disabled={submitting}
@@ -10933,7 +11017,7 @@ function AdminPanelView({
             <Server size={20} />
             <div className="min-w-0">
               <span className="text-xs font-black block">سلامت و لاگ‌ها</span>
-              <span className="text-[9px] opacity-80 block truncate">
+              <span className="text-[9px] opacity-80 block leading-snug">
                 {(readinessData?.runtime_logs || []).some((l) => l.level === 'error') || (dbStatus as any)?.lastWriteError
                   ? 'دارای خطای ثبت‌شده'
                   : 'دیتابیس، ربات و ممیزی'}
@@ -11306,10 +11390,13 @@ function AdminPanelView({
                             {slip.type === 'deposit' ? 'واریز (فیش)' : 'برداشت وجه'}
                           </span>
                           <span className="text-xs font-bold text-slate-500 dark:text-slate-300 font-sans tabular-nums">
-                            {slip.type === 'withdraw' ? 'مقصد:' : 'کد پیگیری:'}{' '}
-                            {slip.type === 'withdraw' && slip.payout_kind === 'card'
-                              ? formatIranianCard(slip.ref_code)
-                              : slip.ref_code}
+                            {slip.type === 'withdraw'
+                              ? `مقصد: ${slip.payout_kind === 'card' ? formatIranianCard(slip.ref_code) : slip.ref_code}`
+                              : slip.ref_code
+                              ? `شناسه/پیگیری: ${slip.ref_code}`
+                              : slip.receipt_text || slip.document_note
+                              ? 'فیش متنی'
+                              : 'فیش تصویری'}
                           </span>
                           {slip.ref_code && (
                             <button
@@ -11324,8 +11411,13 @@ function AdminPanelView({
                           )}
                         </div>
                         <h4 className="text-sm font-black text-slate-900 dark:text-white">
-                          {slip.user_name || slip.user_id} — <span className="text-blue-500">{Number(slip.amount).toLocaleString()} تومان</span>
+                          {slip.user_name || slip.user_id} — <span className="text-blue-500 whitespace-nowrap">{Number(slip.amount).toLocaleString()} تومان</span>
                         </h4>
+                        {(slip.receipt_text || slip.document_note) && (
+                          <p className="text-[11px] font-medium text-slate-700 dark:text-slate-200 bg-slate-50 dark:bg-white/[0.04] border border-slate-200/80 dark:border-white/[0.08] rounded-xl px-3 py-2 leading-relaxed">
+                            {slip.receipt_text || slip.document_note}
+                          </p>
+                        )}
                         {(slip.bank_name || slip.holder_name || slip.source_card) && (
                           <div className="flex items-center gap-2 flex-wrap text-[10px] font-bold text-slate-500 dark:text-slate-300">
                             {slip.bank_name && <span className="px-2 py-0.5 rounded bg-blue-500/10 text-blue-500">{slip.bank_name}</span>}

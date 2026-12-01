@@ -2106,7 +2106,7 @@ async function bootstrap() {
       if (!parsedPhone.valid) {
         return res.status(400).json({
           success: false,
-          error: 'شماره همراه وارد شده معتبر نیست (نمونه مجاز: 09123456789 یا 9123456789 یا +989123456789)',
+          error: 'شماره همراه وارد شده معتبر نیست (مثال: 09123456789)',
         });
       }
       const coreDigits = parsedPhone.core10;
@@ -2510,7 +2510,7 @@ async function bootstrap() {
       if (!parsedPhone.valid) {
         return res.status(400).json({
           success: false,
-          error: 'شماره همراه وارد شده معتبر نیست (نمونه مجاز: 09123456789 یا 9123456789 یا +989123456789).',
+          error: 'شماره همراه وارد شده معتبر نیست (مثال: 09123456789).',
         });
       }
       const cleanName = String(full_name || '').trim().slice(0, 80);
@@ -4638,7 +4638,7 @@ async function bootstrap() {
 
     const parsedPhone = parseIranMobile(phone);
     if (!parsedPhone.valid) {
-      return res.status(400).json({ success: false, error: 'شماره همراه معتبر نیست (مثال: 09123456789 یا +989123456789)' });
+      return res.status(400).json({ success: false, error: 'شماره همراه معتبر نیست (مثال: 09123456789)' });
     }
 
     try {
@@ -4820,7 +4820,7 @@ async function bootstrap() {
       const parsedPhone = parseIranMobile(phone_number || '');
       const cleanName = String(full_name || '').trim();
       if (!cleanName || !parsedPhone.valid) {
-        return res.status(400).json({ success: false, error: 'نام کامل و شماره همراه معتبر (مثل 09123456789 یا +989123456789) الزامی است.' });
+        return res.status(400).json({ success: false, error: 'نام کامل و شماره همراه معتبر (مثال: 09123456789) الزامی است.' });
       }
       if (role && role !== 'user' && authResult.actor.role !== 'owner') {
         return res.status(403).json({ success: false, error: 'فقط مالک کل می‌تواند نقش مدیر تعیین کند.' });
@@ -4914,7 +4914,7 @@ async function bootstrap() {
       if (typeof body.phone_number === 'string' && body.phone_number.trim()) {
         const parsedPhone = parseIranMobile(body.phone_number);
         if (!parsedPhone.valid) {
-          return res.status(400).json({ success: false, error: 'شماره همراه وارد شده معتبر نیست (مثال: 09123456789 یا +989123456789).' });
+          return res.status(400).json({ success: false, error: 'شماره همراه وارد شده معتبر نیست (مثال: 09123456789).' });
         }
         const existingOther = await findUserByPhone(parsedPhone.local, parsedPhone.core10);
         if (existingOther && String(existingOther.id) !== targetId) {
@@ -7854,7 +7854,7 @@ async function bootstrap() {
       }
 
       if (rawPhoneStr && !parsedPhone.valid) {
-        return res.status(400).json({ success: false, error: 'شماره همراه طرف مقابل معتبر نیست (مثال: 09123456789 یا +989123456789).' });
+        return res.status(400).json({ success: false, error: 'شماره همراه طرف مقابل معتبر نیست (مثال: 09123456789).' });
       }
 
       const rawUpperCat = String(category || '').trim().toUpperCase();
@@ -8590,7 +8590,7 @@ async function bootstrap() {
         history: nextHistory,
         updated_at: nowIso,
       };
-      if (cur === 'draft' && ['pending_party_b', 'awaiting_payment'].includes(nextStatus)) {
+      if (['draft', 'pending_party_b'].includes(cur) && ['pending_party_b', 'awaiting_payment'].includes(nextStatus)) {
         if (isBuyer && !deal.buyer_signed_at) {
           extraDealFields.buyer_signed_at = nowIso;
           extraDealFields.buyer_otp_verified = true;
@@ -10592,7 +10592,7 @@ async function bootstrap() {
         });
       }
       const actor = authResult.actor;
-      const { type, amount, ref_code, slip_image_url, card_id, save_card, holder_name, source_card } = req.body || {};
+      const { type, amount, ref_code, receipt_text, document_note, note, slip_image_url, card_id, save_card, holder_name, source_card } = req.body || {};
       const reqType = type === 'withdraw' ? 'withdraw' : 'deposit';
       const amt = Math.floor(Number(amount || 0));
       if (!Number.isFinite(amt) || amt < 10000) {
@@ -10604,7 +10604,9 @@ async function bootstrap() {
       const matchedSavedCard =
         card_id ? savedCardsList.find((c) => String(c.id) === String(card_id).trim()) : undefined;
 
-      let cleanRefCode = normalizeDigits(String(ref_code || matchedSavedCard?.number || '')).trim();
+      const explicitRefRaw = normalizeDigits(String(ref_code || '')).trim();
+      const cleanReceiptText = normalizeDigits(String(receipt_text || document_note || note || '')).trim().slice(0, 1000);
+      let cleanRefCode = normalizeDigits(String(explicitRefRaw || matchedSavedCard?.number || '')).trim();
       const cleanSlipUrl =
         typeof slip_image_url === 'string' && slip_image_url.trim().length > 0 && slip_image_url.trim().length <= 2048
           ? slip_image_url.trim()
@@ -10613,79 +10615,82 @@ async function bootstrap() {
       let cleanSourceCard: string | undefined;
       let sourceBankName: string | undefined;
       if (reqType === 'deposit') {
-        if (cleanRefCode.length < 4 || cleanRefCode.length > 64) {
+        const hasTextReceipt = cleanReceiptText.length >= 3 || explicitRefRaw.length >= 3;
+        if (!cleanSlipUrl && !hasTextReceipt) {
           return res.status(400).json({
             success: false,
-            error: 'لطفاً شماره پیگیری یا شماره ارجاع فیش واریزی را وارد کنید (حداقل ۴ کاراکتر).',
+            error: 'لطفاً تصویر فیش واریزی را بارگذاری کنید یا متن فیش را وارد نمایید.',
           });
         }
-        if (!cleanSlipUrl) {
-          return res.status(400).json({
-            success: false,
-            error: 'برای ثبت واریز کارت‌به‌کارت، بارگذاری تصویر فیش واریزی الزامی است.',
-          });
+        if (!cleanRefCode && cleanReceiptText) {
+          cleanRefCode = cleanReceiptText.slice(0, 64);
         }
-        const normalizedRefKey = cleanRefCode.replace(/[\s\-_]/g, '').toLowerCase();
-        let duplicateSlip = userReqs.find(
-          (r) =>
-            r.type === 'deposit' &&
-            (r.status === 'pending' || r.status === 'approved') &&
-            normalizeDigits(String(r.ref_code || ''))
-              .replace(/[\s\-_]/g, '')
-              .toLowerCase() === normalizedRefKey
-        );
-        if (!duplicateSlip) {
-          if (supabaseState.ready && supabaseState.client) {
-            const { data: dupRows } = await supabaseState.client
-              .from('wallet_requests')
-              .select('id,type,status,ref_code')
-              .eq('type', 'deposit')
-              .in('status', ['pending', 'approved'])
-              .ilike('ref_code', `%${cleanRefCode.slice(0, 64)}%`)
-              .limit(10);
-            if (Array.isArray(dupRows)) {
-              duplicateSlip = dupRows.find(
-                (r: any) =>
-                  normalizeDigits(String(r.ref_code || ''))
-                    .replace(/[\s\-_]/g, '')
-                    .toLowerCase() === normalizedRefKey
-              );
-            }
-          } else {
-            const firestore = getDb();
-            if (firestore) {
-              const snap = await firestore
-                .collection('wallet_requests')
-                .where('ref_code', '==', cleanRefCode)
-                .limit(5)
-                .get()
-                .catch(() => null);
-              if (snap && !snap.empty) {
-                duplicateSlip = snap.docs
-                  .map((d) => ({ id: d.id, ...(d.data() || {}) }))
-                  .find((r: any) => r.type === 'deposit' && (r.status === 'pending' || r.status === 'approved'));
+        // Only run duplicate tracking-code check if user explicitly submitted a compact tracking/ref code
+        const shouldCheckDuplicateRef =
+          Boolean(explicitRefRaw) && /^[A-Za-z0-9\-_]{5,40}$/.test(explicitRefRaw);
+        if (shouldCheckDuplicateRef) {
+          const normalizedRefKey = explicitRefRaw.replace(/[\s\-_]/g, '').toLowerCase();
+          let duplicateSlip = userReqs.find(
+            (r) =>
+              r.type === 'deposit' &&
+              (r.status === 'pending' || r.status === 'approved') &&
+              normalizeDigits(String(r.ref_code || ''))
+                .replace(/[\s\-_]/g, '')
+                .toLowerCase() === normalizedRefKey
+          );
+          if (!duplicateSlip) {
+            if (supabaseState.ready && supabaseState.client) {
+              const { data: dupRows } = await supabaseState.client
+                .from('wallet_requests')
+                .select('id,type,status,ref_code')
+                .eq('type', 'deposit')
+                .in('status', ['pending', 'approved'])
+                .ilike('ref_code', `%${explicitRefRaw.slice(0, 64)}%`)
+                .limit(10);
+              if (Array.isArray(dupRows)) {
+                duplicateSlip = dupRows.find(
+                  (r: any) =>
+                    normalizeDigits(String(r.ref_code || ''))
+                      .replace(/[\s\-_]/g, '')
+                      .toLowerCase() === normalizedRefKey
+                );
               }
             } else {
-              for (const r of memoryWalletRequests.values()) {
-                if (
-                  r.type === 'deposit' &&
-                  (r.status === 'pending' || r.status === 'approved') &&
-                  normalizeDigits(String(r.ref_code || ''))
-                    .replace(/[\s\-_]/g, '')
-                    .toLowerCase() === normalizedRefKey
-                ) {
-                  duplicateSlip = r;
-                  break;
+              const firestore = getDb();
+              if (firestore) {
+                const snap = await firestore
+                  .collection('wallet_requests')
+                  .where('ref_code', '==', explicitRefRaw)
+                  .limit(5)
+                  .get()
+                  .catch(() => null);
+                if (snap && !snap.empty) {
+                  duplicateSlip = snap.docs
+                    .map((d) => ({ id: d.id, ...(d.data() || {}) }))
+                    .find((r: any) => r.type === 'deposit' && (r.status === 'pending' || r.status === 'approved'));
+                }
+              } else {
+                for (const r of memoryWalletRequests.values()) {
+                  if (
+                    r.type === 'deposit' &&
+                    (r.status === 'pending' || r.status === 'approved') &&
+                    normalizeDigits(String(r.ref_code || ''))
+                      .replace(/[\s\-_]/g, '')
+                      .toLowerCase() === normalizedRefKey
+                  ) {
+                    duplicateSlip = r;
+                    break;
+                  }
                 }
               }
             }
           }
-        }
-        if (duplicateSlip) {
-          return res.status(409).json({
-            success: false,
-            error: 'این شماره پیگیری قبلاً در سیستم ثبت شده است. لطفاً شماره پیگیری صحیح و یکتای تراکنش خود را وارد کنید.',
-          });
+          if (duplicateSlip) {
+            return res.status(409).json({
+              success: false,
+              error: 'این شماره پیگیری قبلاً در سیستم ثبت شده است. لطفاً اطلاعات جدید تراکنش خود را وارد کنید.',
+            });
+          }
         }
         if (source_card && String(source_card).trim()) {
           const rawSource = normalizeDigits(String(source_card)).replace(/[^0-9]/g, '');
@@ -10774,7 +10779,8 @@ async function bootstrap() {
         phone: actor.phone_number || '',
         type: reqType,
         amount: amt,
-        ref_code: cleanRefCode,
+        ref_code: cleanRefCode || '',
+        ...(cleanReceiptText ? { receipt_text: cleanReceiptText, document_note: cleanReceiptText } : explicitRefRaw ? { document_note: explicitRefRaw } : {}),
         ...(payoutKind ? { payout_kind: payoutKind } : {}),
         ...(resolvedBankName ? { bank_name: resolvedBankName } : {}),
         ...(resolvedHolderName ? { holder_name: resolvedHolderName } : {}),
@@ -11036,7 +11042,12 @@ async function bootstrap() {
           amount: amt,
           type: slip.type === 'deposit' ? 'deposit' : 'withdraw',
           status: 'completed',
-          description: slip.type === 'deposit' ? `تایید واریز فیش ${slip.ref_code}` : `تسویه برداشت ${slip.ref_code}`,
+          description:
+            slip.type === 'deposit'
+              ? slip.ref_code
+                ? `تایید واریز فیش ${slip.ref_code}`
+                : 'تایید واریز فیش بانکی'
+              : `تسویه برداشت ${slip.ref_code || slip.id}`,
         });
       }
 
@@ -12613,7 +12624,7 @@ async function bootstrap() {
       const category = String(req.body?.category || 'طرف معامله').trim().slice(0, 40) || 'طرف معامله';
       const note = String(req.body?.note || '').trim().slice(0, 300);
       if (!name || !parsedPhone.valid) {
-        return res.status(400).json({ success: false, error: 'نام و شماره همراه معتبر (مثال: 09123456789 یا +989123456789) الزامی است.' });
+        return res.status(400).json({ success: false, error: 'نام و شماره همراه معتبر (مثال: 09123456789) الزامی است.' });
       }
       const ownCore = getPhoneCore10(String(actor.phone_number || ''));
       if (ownCore && parsedPhone.core10 === ownCore) {
@@ -12692,7 +12703,7 @@ async function bootstrap() {
       const rawPhone = String(req.body?.phone_number || '');
       const parsedPhone = parseIranMobile(rawPhone);
       if (!parsedPhone.valid) {
-        return res.status(400).json({ success: false, error: 'شماره همراه معتبر نیست (مثال: 09123456789 یا +989123456789).' });
+        return res.status(400).json({ success: false, error: 'شماره همراه معتبر نیست (مثال: 09123456789).' });
       }
       const normPhone = parsedPhone.local;
       const inviteeName = String(req.body?.full_name || '').trim().slice(0, 80);

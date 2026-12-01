@@ -44,6 +44,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { QRCodeSVG } from 'qrcode.react';
 import { apiFetch } from '../lib/apiClient';
 import ConfirmDialog from './ConfirmDialog';
+import { HoldToSignControl } from './HoldToSignControl';
 import {
   DealDraftRecord,
   buildDealInviteUrl,
@@ -440,30 +441,42 @@ export function DealsView({
 
       {/* 4-Column Financial Summary Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="p-4 card-obsidian space-y-1">
-          <span className="text-[11px] font-bold text-slate-500 dark:text-slate-300 block">ارزش در امانت فعال</span>
-          <div className="flex items-baseline gap-1.5">
-            <span className="text-lg md:text-xl font-black text-slate-900 dark:text-white tabular-nums">
+        <div className="p-3.5 sm:p-4 card-obsidian space-y-1 min-w-0">
+          <span className="text-[11px] font-bold text-slate-500 dark:text-slate-300 block whitespace-nowrap">ارزش در امانت فعال</span>
+          <div className="flex items-baseline gap-1 flex-nowrap whitespace-nowrap">
+            <span
+              className={`${
+                metrics.escrowVolume.toLocaleString().length > 11
+                  ? 'text-[13px] sm:text-base xl:text-lg'
+                  : 'text-[15px] sm:text-lg xl:text-xl'
+              } font-black text-slate-900 dark:text-white tabular-nums tracking-tight`}
+            >
               {metrics.escrowVolume.toLocaleString()}
             </span>
-            <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400">تومان</span>
+            <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 shrink-0">تومان</span>
           </div>
         </div>
 
-        <div className="p-4 card-obsidian space-y-1">
-          <span className="text-[11px] font-bold text-slate-500 dark:text-slate-300 block">مجموع تسویه موفق</span>
-          <div className="flex items-baseline gap-1.5">
-            <span className="text-lg md:text-xl font-black text-emerald-600 dark:text-emerald-400 tabular-nums">
+        <div className="p-3.5 sm:p-4 card-obsidian space-y-1 min-w-0">
+          <span className="text-[11px] font-bold text-slate-500 dark:text-slate-300 block whitespace-nowrap">مجموع تسویه موفق</span>
+          <div className="flex items-baseline gap-1 flex-nowrap whitespace-nowrap">
+            <span
+              className={`${
+                metrics.completedVolume.toLocaleString().length > 11
+                  ? 'text-[13px] sm:text-base xl:text-lg'
+                  : 'text-[15px] sm:text-lg xl:text-xl'
+              } font-black text-emerald-600 dark:text-emerald-400 tabular-nums tracking-tight`}
+            >
               {metrics.completedVolume.toLocaleString()}
             </span>
-            <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400">تومان</span>
+            <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 shrink-0">تومان</span>
           </div>
         </div>
 
-        <div className="p-4 card-obsidian space-y-1">
-          <span className="text-[11px] font-bold text-slate-500 dark:text-slate-300 block">قراردادهای فعال</span>
-          <div className="flex items-baseline gap-1.5">
-            <span className="text-lg md:text-xl font-black text-slate-900 dark:text-white tabular-nums">
+        <div className="p-3.5 sm:p-4 card-obsidian space-y-1 min-w-0">
+          <span className="text-[11px] font-bold text-slate-500 dark:text-slate-300 block whitespace-nowrap">قراردادهای فعال</span>
+          <div className="flex items-baseline gap-1.5 flex-nowrap whitespace-nowrap">
+            <span className="text-base sm:text-lg xl:text-xl font-black text-slate-900 dark:text-white tabular-nums">
               {metrics.activeCount}
             </span>
             <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 tabular-nums">
@@ -479,17 +492,17 @@ export function DealsView({
               prev === 'needs_action' ? 'all' : metrics.actionCount > 0 ? 'needs_action' : 'all'
             )
           }
-          className={`p-4 rounded-2xl border text-right space-y-1 transition-transform duration-150 active:scale-[0.98] ${
+          className={`p-3.5 sm:p-4 rounded-2xl border text-right space-y-1 transition-transform duration-150 active:scale-[0.98] min-w-0 ${
             filterStatus === 'needs_action'
               ? 'bg-blue-600 text-white border-blue-500'
               : 'card-obsidian card-obsidian-interactive'
           }`}
         >
-          <span className={`text-[11px] font-bold block ${filterStatus === 'needs_action' ? 'text-blue-100' : 'text-slate-500 dark:text-slate-300'}`}>
+          <span className={`text-[11px] font-bold block whitespace-nowrap ${filterStatus === 'needs_action' ? 'text-blue-100' : 'text-slate-500 dark:text-slate-300'}`}>
             نیازمند اقدام شما
           </span>
-          <div className="flex items-baseline justify-between gap-2">
-            <span className={`text-lg md:text-xl font-black tabular-nums ${filterStatus === 'needs_action' ? 'text-white' : metrics.actionCount > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-slate-900 dark:text-white'}`}>
+          <div className="flex items-baseline justify-between gap-2 whitespace-nowrap">
+            <span className={`text-base sm:text-lg xl:text-xl font-black tabular-nums ${filterStatus === 'needs_action' ? 'text-white' : metrics.actionCount > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-slate-900 dark:text-white'}`}>
               {metrics.actionCount}
             </span>
             <span className={`text-[10px] font-bold ${filterStatus === 'needs_action' ? 'text-blue-100' : 'text-blue-600 dark:text-blue-400'}`}>
@@ -593,7 +606,7 @@ export function DealsView({
           <div
             role="tablist"
             aria-label="فیلتر وضعیت معاملات"
-            className="grid grid-cols-4 sm:inline-grid w-full sm:w-auto p-1 rounded-2xl bg-slate-100/90 dark:bg-[#0e1420] border border-slate-200/80 dark:border-white/[0.08] gap-1"
+            className="flex overflow-x-auto scrollbar-hide sm:inline-flex w-full sm:w-auto p-1 rounded-2xl bg-slate-100/90 dark:bg-[#0e1420] border border-slate-200/80 dark:border-white/[0.08] gap-1"
           >
             {statusSegments.map((seg) => {
               const active = filterStatus === seg.key;
@@ -604,7 +617,7 @@ export function DealsView({
                   type="button"
                   aria-selected={active}
                   onClick={() => setFilterStatus(seg.key)}
-                  className={`relative min-h-[38px] px-2 sm:px-4 py-1.5 rounded-xl text-[11px] sm:text-xs font-black transition-colors whitespace-nowrap flex items-center justify-center gap-1.5 select-none ${
+                  className={`relative min-h-[38px] px-3 sm:px-4 py-1.5 rounded-xl text-[11px] sm:text-xs font-black transition-colors whitespace-nowrap shrink-0 flex items-center justify-center gap-1.5 select-none ${
                     active
                       ? 'text-slate-900 dark:text-white'
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
@@ -887,32 +900,40 @@ export function DealsView({
               >
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-300">
-                    <div className="flex items-center gap-1.5 min-w-0 truncate">
-                      <span className="font-mono font-bold text-slate-600 dark:text-slate-200" dir="ltr">
+                    <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                      <span className="font-mono font-bold text-slate-600 dark:text-slate-200 whitespace-nowrap" dir="ltr">
                         {c.contract_id}
                       </span>
                       <span aria-hidden="true">·</span>
-                      <span className="truncate">{catLabel}</span>
+                      <span className="whitespace-nowrap">{catLabel}</span>
                       <span aria-hidden="true">·</span>
-                      <span className="truncate">{p.roleLabel}</span>
+                      <span className="whitespace-nowrap">{p.roleLabel}</span>
                     </div>
-                    <span className="tabular-nums shrink-0">{formatDateShortFa(c.createdAt || c.created_at)}</span>
+                    <span className="tabular-nums shrink-0 whitespace-nowrap">{formatDateShortFa(c.createdAt || c.created_at)}</span>
                   </div>
 
                   <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0 space-y-1">
+                    <div className="min-w-0 space-y-1 flex-1">
                       <h3 className="text-sm md:text-base font-black text-slate-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-blue-300 transition-colors leading-snug line-clamp-2">
                         {c.title}
                       </h3>
-                      <p className={`text-[11px] font-bold truncate ${p.isPendingInvite ? 'text-blue-600 dark:text-blue-300' : 'text-slate-500 dark:text-slate-300'}`}>
+                      <p className={`text-[11px] font-bold leading-snug ${p.isPendingInvite ? 'text-blue-600 dark:text-blue-300' : 'text-slate-500 dark:text-slate-300'}`}>
                         طرف مقابل: {counterpartyDisplay}
                       </p>
                     </div>
-                    <div className="text-left shrink-0">
-                      <span className="text-base md:text-lg font-black text-slate-900 dark:text-white tabular-nums block leading-none">
-                        {Number(c.amount || 0).toLocaleString()}
-                      </span>
-                      <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400">تومان</span>
+                    <div className="text-left shrink-0 whitespace-nowrap">
+                      <div className="flex items-baseline justify-end gap-1 whitespace-nowrap">
+                        <span
+                          className={`${
+                            Number(c.amount || 0).toLocaleString().length > 10
+                              ? 'text-sm sm:text-base'
+                              : 'text-base md:text-lg'
+                          } font-black text-slate-900 dark:text-white tabular-nums leading-none`}
+                        >
+                          {Number(c.amount || 0).toLocaleString()}
+                        </span>
+                        <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400">تومان</span>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -945,7 +966,7 @@ export function DealsView({
                       )}
                     </div>
                     {c.deadline && (
-                      <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+                      <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 tabular-nums shrink-0 whitespace-nowrap">
                         مهلت: {c.deadline} روز
                       </span>
                     )}
@@ -963,7 +984,7 @@ export function DealsView({
                               }`}
                             />
                             <span
-                              className={`text-[10px] block truncate ${
+                              className={`text-[9.5px] sm:text-[10px] block whitespace-nowrap ${
                                 reached ? 'font-bold text-slate-700 dark:text-slate-200' : 'text-slate-400 dark:text-slate-500'
                               }`}
                             >
@@ -976,15 +997,15 @@ export function DealsView({
                   )}
                 </div>
 
-                <div className="pt-3 border-t border-slate-100 dark:border-white/10 flex items-center justify-between gap-2">
+                <div className="pt-3 border-t border-slate-100 dark:border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <span
-                    className={`text-[11px] font-bold truncate ${
+                    className={`text-[11px] font-bold leading-snug ${
                       p.needsMyAction ? 'text-amber-600 dark:text-amber-300' : 'text-slate-500 dark:text-slate-400'
                     }`}
                   >
                     {p.nextHint}
                   </span>
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-auto">
                     {p.isPendingInvite && (
                       <>
                         <button
@@ -1645,7 +1666,7 @@ export function CreateDealView({
     }
     if (step === 9) {
       if (counterpartyPhone.trim().length > 0 && !parsedCounterpartyPhone.valid) {
-        setFormError('شماره همراه طرف مقابل معتبر نیست (مثال: 09123456789، 9123456789 یا +989123456789). اگر نمی‌خواهید وارد کنید فیلد را خالی بگذارید.');
+        setFormError('شماره همراه طرف مقابل معتبر نیست (مثال: 09123456789). می‌توانید آن را خالی بگذارید.');
         return;
       }
       if (isSameAsOwnPhone) {
@@ -1720,7 +1741,7 @@ export function CreateDealView({
       return;
     }
     if (counterpartyPhone.trim().length > 0 && !parsedCounterpartyPhone.valid) {
-      setFormError('شماره همراه طرف مقابل معتبر نیست (نمونه: 09123456789). می‌توانید آن را خالی بگذارید');
+      setFormError('شماره همراه طرف مقابل معتبر نیست (مثال: 09123456789). می‌توانید آن را خالی بگذارید.');
       return;
     }
     if (isSameAsOwnPhone) {
@@ -2056,7 +2077,7 @@ export function CreateDealView({
                   <span className="text-[10px] font-black tabular-nums leading-none">
                     {isCompleted ? '✓' : item.num}
                   </span>
-                  <span className="text-[9px] font-bold truncate w-full leading-tight">{item.label}</span>
+                  <span className="text-[9px] font-bold whitespace-nowrap leading-tight">{item.label}</span>
                 </button>
               );
             })}
@@ -2898,7 +2919,7 @@ export function CreateDealView({
                       type="tel"
                       inputMode="tel"
                       dir="ltr"
-                      placeholder="0912... (اختیاری)"
+                      placeholder="0912..."
                       value={counterpartyPhone}
                       onChange={(e) => {
                         setCounterpartyPhone(normalizeDigits(e.target.value));
@@ -3143,37 +3164,50 @@ export function CreateDealView({
           )}
 
           {/* Wizard Footer Actions */}
-          <div className="mt-5 pt-4 border-t border-slate-100 dark:border-white/[0.08] flex flex-wrap items-center justify-between gap-2.5">
-            {step > 1 ? (
-              <button
-                type="button"
-                onClick={() => goToStep((step - 1) as WizardStep)}
-                className="min-h-[44px] px-4 rounded-xl bg-slate-50 dark:bg-white/[0.07] border border-slate-200/80 dark:border-white/[0.08] text-slate-700 dark:text-white text-xs font-black flex items-center gap-1.5 active:scale-95 transition-all whitespace-nowrap shrink-0"
-              >
-                <ChevronRight size={15} />
-                مرحله قبل
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={onBack}
-                className="min-h-[44px] px-4 rounded-xl bg-slate-50 dark:bg-white/[0.07] border border-slate-200/80 dark:border-white/[0.08] text-slate-700 dark:text-slate-200 text-xs font-bold active:scale-95 transition-all whitespace-nowrap shrink-0"
-              >
-                انصراف
-              </button>
+          <div className="mt-5 pt-4 border-t border-slate-100 dark:border-white/[0.08] space-y-3">
+            {step === 10 && (
+              <div className="p-3.5 sm:p-4 rounded-2xl bg-emerald-500/[0.06] border border-emerald-500/25 space-y-3">
+                <HoldToSignControl
+                  label="نگه دارید: امضای طرف اول و ثبت نهایی قرارداد"
+                  busy={loading === 'pending_party_b'}
+                  busyLabel="در حال ثبت امضا و ساخت لینک قرارداد..."
+                  disabled={loading !== null && loading !== 'pending_party_b'}
+                  checkboxText="تمام مفاد، مبلغ، زمان‌بندی و شرایط این قرارداد را مطالعه کردم و به عنوان طرف اول امضا می‌کنم."
+                  onSign={() => handleSubmit('pending_party_b')}
+                />
+              </div>
             )}
 
-            {step < 10 ? (
-              <button
-                type="button"
-                onClick={validateCurrentAndNext}
-                className="min-h-[44px] flex-1 sm:flex-none sm:px-7 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-black text-xs border border-white/15 flex items-center justify-center gap-1.5 active:scale-95 transition-all whitespace-nowrap shrink-0"
-              >
-                ادامه به گام {step + 1}
-                <ChevronLeft size={15} />
-              </button>
-            ) : (
-              <div className="flex flex-1 sm:flex-none items-center gap-2 flex-wrap justify-end">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              {step > 1 ? (
+                <button
+                  type="button"
+                  onClick={() => goToStep((step - 1) as WizardStep)}
+                  className="min-h-[44px] px-4 rounded-xl bg-slate-50 dark:bg-white/[0.07] border border-slate-200/80 dark:border-white/[0.08] text-slate-700 dark:text-white text-xs font-black flex items-center gap-1.5 active:scale-95 transition-all whitespace-nowrap shrink-0"
+                >
+                  <ChevronRight size={15} />
+                  مرحله قبل
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onBack}
+                  className="min-h-[44px] px-4 rounded-xl bg-slate-50 dark:bg-white/[0.07] border border-slate-200/80 dark:border-white/[0.08] text-slate-700 dark:text-slate-200 text-xs font-bold active:scale-95 transition-all whitespace-nowrap shrink-0"
+                >
+                  انصراف
+                </button>
+              )}
+
+              {step < 10 ? (
+                <button
+                  type="button"
+                  onClick={validateCurrentAndNext}
+                  className="min-h-[44px] flex-1 sm:flex-none sm:px-7 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-black text-xs border border-white/15 flex items-center justify-center gap-1.5 active:scale-95 transition-all whitespace-nowrap shrink-0"
+                >
+                  ادامه به گام {step + 1}
+                  <ChevronLeft size={15} />
+                </button>
+              ) : (
                 <button
                   type="button"
                   onClick={() => handleSubmit('draft')}
@@ -3181,25 +3215,10 @@ export function CreateDealView({
                   className="min-h-[44px] px-4 bg-slate-100 dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/15 text-slate-800 dark:text-white rounded-xl font-black text-xs active:scale-95 transition-all disabled:opacity-50 flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
                 >
                   <Save size={14} />
-                  {loading === 'draft' ? 'در حال ذخیره...' : 'ذخیره پیش‌نویس'}
+                  {loading === 'draft' ? 'در حال ذخیره...' : 'ذخیره پیش‌نویس (بدون امضا)'}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => handleSubmit('pending_party_b')}
-                  disabled={loading !== null}
-                  className="min-h-[44px] flex-1 sm:flex-none sm:px-6 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-black text-xs border border-white/15 active:scale-95 transition-all disabled:opacity-50 flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
-                >
-                  {loading === 'pending_party_b' ? (
-                    <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                  ) : (
-                    <>
-                      <Check size={16} />
-                      ثبت نهایی و دریافت لینک ربات
-                    </>
-                  )}
-                </button>
-              </div>
-            )}
+              )}
+            </div>
           </div>
         </div>
 
@@ -3220,9 +3239,9 @@ export function CreateDealView({
           </div>
 
           <div className="py-3.5 border-y border-slate-100 dark:border-white/[0.08] space-y-1">
-            <div className="flex items-baseline justify-between">
-              <span className="text-xs text-slate-500 dark:text-slate-300 font-bold">مبلغ معامله</span>
-              <span className="text-xl font-black text-slate-900 dark:text-white tabular-nums">
+            <div className="flex items-baseline justify-between gap-2 whitespace-nowrap">
+              <span className="text-xs text-slate-500 dark:text-slate-300 font-bold shrink-0">مبلغ معامله</span>
+              <span className="text-lg xl:text-xl font-black text-slate-900 dark:text-white tabular-nums whitespace-nowrap">
                 {numericAmount > 0 ? numericAmount.toLocaleString() : '—'}{' '}
                 <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400">تومان</span>
               </span>
@@ -3233,33 +3252,33 @@ export function CreateDealView({
           </div>
 
           <div className="space-y-2.5 text-xs">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="text-slate-500 dark:text-slate-300">مهلت تحویل</span>
-              <span className="font-black text-slate-900 dark:text-white tabular-nums">{deadlineDays || '7'} روز</span>
+              <span className="font-black text-slate-900 dark:text-white tabular-nums whitespace-nowrap">{deadlineDays || '7'} روز</span>
             </div>
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="text-slate-500 dark:text-slate-300">ویرایش رایگان</span>
-              <span className="font-black text-slate-900 dark:text-white tabular-nums">{freeEdits || '0'} نوبت</span>
+              <span className="font-black text-slate-900 dark:text-white tabular-nums whitespace-nowrap">{freeEdits || '0'} نوبت</span>
             </div>
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="text-slate-500 dark:text-slate-300">فرصت بازرسی</span>
-              <span className="font-black text-slate-900 dark:text-white tabular-nums">{inspectionHours} ساعت</span>
+              <span className="font-black text-slate-900 dark:text-white tabular-nums whitespace-nowrap">{inspectionHours} ساعت</span>
             </div>
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="text-slate-500 dark:text-slate-300">نوع پرداخت</span>
-              <span className="font-black text-slate-900 dark:text-white tabular-nums">
+              <span className="font-black text-slate-900 dark:text-white tabular-nums whitespace-nowrap">
                 {stagedPayment ? `${parsedMilestones.length} مرحله‌ای` : 'یکجا'}
               </span>
             </div>
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="text-slate-500 dark:text-slate-300">کارمزد پلتفرم</span>
-              <span className="font-black text-emerald-600 dark:text-emerald-400 tabular-nums">
-                {feePercent}٪ ({breakdown.totalFee.toLocaleString()} ت)
+              <span className="font-black text-emerald-600 dark:text-emerald-400 tabular-nums whitespace-nowrap">
+                {feePercent}٪ ({breakdown.totalFee.toLocaleString()} تومان)
               </span>
             </div>
-            <div className="flex items-center justify-between">
-              <span className="text-slate-500 dark:text-slate-300">پرداخت‌کننده کارمزد</span>
-              <span className="font-black text-slate-900 dark:text-white truncate max-w-[160px]">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-slate-500 dark:text-slate-300 shrink-0">پرداخت‌کننده کارمزد</span>
+              <span className="font-black text-slate-900 dark:text-white whitespace-nowrap">
                 {getCommissionPayerLabel(commissionPayer)}
               </span>
             </div>

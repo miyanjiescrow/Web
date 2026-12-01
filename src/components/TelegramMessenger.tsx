@@ -20,6 +20,7 @@ import {
   parseIranMobile,
 } from '../lib/dealSync';
 import ConfirmDialog from './ConfirmDialog';
+import { HoldToSignModal } from './HoldToSignControl';
 
 const toMs = (ts: any): number => {
   if (!ts) return 0;
@@ -1977,7 +1978,7 @@ export const TelegramChatRoom = React.memo(function TelegramChatRoom({
       {/* Quick Inline Escrow Action Strip for Contract Rooms */}
       {mode === 'contract' && contract && quickEscrowActions.length > 0 && (
         <div className="px-3.5 py-2 bg-blue-50/75 dark:bg-blue-500/15 border-b border-blue-200/70 dark:border-white/[0.16] messenger-divider-b flex items-center justify-between gap-2 z-10">
-          <span className="text-[11px] font-bold text-slate-700 dark:text-slate-100 truncate">
+          <span className="text-[11px] font-bold text-slate-700 dark:text-slate-100 whitespace-nowrap">
             مرحله فعلی: {translateStatusShort(contract.status)}
           </span>
           <div className="flex items-center gap-1.5 shrink-0">
@@ -2146,8 +2147,8 @@ export const TelegramChatRoom = React.memo(function TelegramChatRoom({
                         {d.contract_id} · {translateStatusShort(d.status)}
                       </p>
                     </div>
-                    <span className="text-xs font-black text-blue-600 dark:text-sky-300 tabular-nums shrink-0">
-                      {Number(d.amount || 0).toLocaleString()} ت
+                    <span className="text-xs font-black text-blue-600 dark:text-sky-300 tabular-nums whitespace-nowrap shrink-0">
+                      {Number(d.amount || 0).toLocaleString()} تومان
                     </span>
                   </button>
                 ))}
@@ -2209,50 +2210,89 @@ export const TelegramChatRoom = React.memo(function TelegramChatRoom({
         }}
       />
 
-      <ConfirmDialog
-        open={Boolean(pendingEscrowAction)}
-        title={pendingEscrowAction?.label || 'تایید عملیات قرارداد'}
-        description={
-          pendingEscrowAction?.label.includes('آزادسازی')
-            ? 'پس از تایید، مبلغ امانی معامله برای مجری آزاد و تسویه خواهد شد. این عملیات قابل بازگشت نیست.'
-            : pendingEscrowAction?.label.includes('پرداخت') || pendingEscrowAction?.label.includes('قفل')
-            ? 'مبلغ معامله از موجودی کیف پول شما کسر و تا پایان تحویل کار در حساب امانت میانجی قفل می‌شود.'
-            : pendingEscrowAction?.label.includes('لغو')
-            ? 'آیا از لغو دائمی این قرارداد مطمئن هستید؟'
-            : 'آیا از انجام این مرحله از قرارداد مطمئن هستید؟'
-        }
-        previewText={
-          contract
-            ? `${contract.title || contract.contract_id} — مبلغ: ${Number(contract.amount || 0).toLocaleString()} تومان`
-            : undefined
-        }
-        confirmLabel="تایید و اجرا"
-        cancelLabel="انصراف"
-        tone={
-          pendingEscrowAction?.label.includes('لغو') || pendingEscrowAction?.label.includes('اختلاف')
-            ? 'danger'
-            : pendingEscrowAction?.label.includes('آزادسازی')
-            ? 'warning'
-            : 'primary'
-        }
-        busy={escrowBusy}
-        onCancel={() => {
-          if (!escrowBusy) setPendingEscrowAction(null);
-        }}
-        onConfirm={async () => {
-          if (!pendingEscrowAction) return;
-          setEscrowBusy(true);
-          try {
-            await pendingEscrowAction.action();
-            notify?.('وضعیت معامله با موفقیت به‌روزرسانی شد', 'success');
-            setPendingEscrowAction(null);
-          } catch (e: any) {
-            notify?.(e?.message || 'خطا در به‌روزرسانی معامله', 'error');
-          } finally {
-            setEscrowBusy(false);
-          }
-        }}
-      />
+      {(() => {
+        const isSigningAction = Boolean(
+          pendingEscrowAction &&
+            (pendingEscrowAction.label.includes('امضا') ||
+              pendingEscrowAction.label.includes('تایید و درخواست پرداخت'))
+        );
+        return (
+          <>
+            <ConfirmDialog
+              open={Boolean(pendingEscrowAction) && !isSigningAction}
+              title={pendingEscrowAction?.label || 'تایید عملیات قرارداد'}
+              description={
+                pendingEscrowAction?.label.includes('آزادسازی')
+                  ? 'پس از تایید، مبلغ امانی معامله برای مجری آزاد و تسویه خواهد شد. این عملیات قابل بازگشت نیست.'
+                  : pendingEscrowAction?.label.includes('پرداخت') || pendingEscrowAction?.label.includes('قفل')
+                  ? 'مبلغ معامله از موجودی کیف پول شما کسر و تا پایان تحویل کار در حساب امانت میانجی قفل می‌شود.'
+                  : pendingEscrowAction?.label.includes('لغو')
+                  ? 'آیا از لغو دائمی این قرارداد مطمئن هستید؟'
+                  : 'آیا از انجام این مرحله از قرارداد مطمئن هستید؟'
+              }
+              previewText={
+                contract
+                  ? `${contract.title || contract.contract_id} — مبلغ: ${Number(contract.amount || 0).toLocaleString()} تومان`
+                  : undefined
+              }
+              confirmLabel="تایید و اجرا"
+              cancelLabel="انصراف"
+              tone={
+                pendingEscrowAction?.label.includes('لغو') || pendingEscrowAction?.label.includes('اختلاف')
+                  ? 'danger'
+                  : pendingEscrowAction?.label.includes('آزادسازی')
+                  ? 'warning'
+                  : 'primary'
+              }
+              busy={escrowBusy}
+              onCancel={() => {
+                if (!escrowBusy) setPendingEscrowAction(null);
+              }}
+              onConfirm={async () => {
+                if (!pendingEscrowAction) return;
+                setEscrowBusy(true);
+                try {
+                  await pendingEscrowAction.action();
+                  notify?.('وضعیت معامله با موفقیت به‌روزرسانی شد', 'success');
+                  setPendingEscrowAction(null);
+                } catch (e: any) {
+                  notify?.(e?.message || 'خطا در به‌روزرسانی معامله', 'error');
+                } finally {
+                  setEscrowBusy(false);
+                }
+              }}
+            />
+
+            <HoldToSignModal
+              open={Boolean(pendingEscrowAction) && isSigningAction}
+              title={pendingEscrowAction?.label || 'تایید و امضای قرارداد'}
+              contractTitle={contract?.title || contract?.contract_id}
+              contractId={contract?.contract_id}
+              amount={contract ? Number(contract.amount || 0) : undefined}
+              roleLabel={contract ? (isUserDealBuyer(contract, user) ? 'خریدار / کارفرما' : 'فروشنده / مجری') : undefined}
+              deadlineText={contract?.deadline ? `${contract.deadline} روز` : undefined}
+              actionLabel={pendingEscrowAction?.label || 'امضای دیجیتال قرارداد'}
+              busy={escrowBusy}
+              onCancel={() => {
+                if (!escrowBusy) setPendingEscrowAction(null);
+              }}
+              onConfirmSign={async () => {
+                if (!pendingEscrowAction) return;
+                setEscrowBusy(true);
+                try {
+                  await pendingEscrowAction.action();
+                  notify?.('امضای شما ثبت و وضعیت معامله به‌روزرسانی شد', 'success');
+                  setPendingEscrowAction(null);
+                } catch (e: any) {
+                  notify?.(e?.message || 'خطا در ثبت امضای قرارداد', 'error');
+                } finally {
+                  setEscrowBusy(false);
+                }
+              }}
+            />
+          </>
+        );
+      })()}
 
       {/* Telegram-Style Profile View Overlay */}
       <AnimatePresence>
