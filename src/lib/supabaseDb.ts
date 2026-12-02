@@ -545,9 +545,10 @@ export function docDataToTypedRow(target: TableTarget, docId: string, docData: R
   const cleanJson = { ...docData, id: docId };
 
   if (table === 'users') {
-    const cleanTg = docData.telegram_id ? String(docData.telegram_id).trim() : null;
-    const rawChatId = toNumOrNull(docData.chat_id ?? (cleanTg && /^-?\d+$/.test(cleanTg) ? cleanTg : null));
-    const rawPhoneStr = docData.phone_number ? String(docData.phone_number).trim() : '';
+    const rawTgInput = docData.telegram_id ?? docData.telegramId ?? docData.tg_id;
+    const cleanTg = rawTgInput ? String(rawTgInput).trim() : null;
+    const rawChatId = toNumOrNull(docData.chat_id ?? docData.chatId ?? (cleanTg && /^-?\d+$/.test(cleanTg) ? cleanTg : null));
+    const rawPhoneStr = String(docData.phone_number ?? docData.phone ?? docData.phoneNumber ?? '').trim();
     const parsedMobile = parseIranMobile(rawPhoneStr);
     const phoneStr = parsedMobile.valid ? parsedMobile.local : rawPhoneStr;
     const core10 = docData.phone_core_digits
@@ -571,9 +572,9 @@ export function docDataToTypedRow(target: TableTarget, docId: string, docData: R
       id: docId,
       telegram_id: cleanTg || null,
       chat_id: rawChatId !== null ? Math.trunc(rawChatId) : null,
-      phone_number: phoneStr,
+      phone_number: phoneStr || null,
       phone_core_digits: core10 || null,
-      full_name: String(docData.full_name || 'کاربر میانجی').slice(0, 100),
+      full_name: String(docData.full_name || docData.fullName || 'کاربر میانجی').slice(0, 100),
       username: docData.username ? String(docData.username) : null,
       avatar_url: docData.avatar_url ? String(docData.avatar_url) : null,
       role,
@@ -1290,9 +1291,24 @@ export class SupabaseDocRef {
           }
           continue;
         }
-        if (errCodeStr === '23505' && target.table === 'users' && msg.includes('phone_number') && candidateRow.phone_number === '') {
-          candidateRow.phone_number = null;
-          continue;
+        if (errCodeStr === '23505' && target.table === 'users') {
+          const errFull = `${msg} ${String((error as any).details || '')}`.toLowerCase();
+          if ((errFull.includes('phone_number') || errFull.includes('phone')) && candidateRow.phone_number === '') {
+            candidateRow.phone_number = null;
+            continue;
+          }
+        }
+        if (errCodeStr === '23502' && target.table === 'users') {
+          const nullColMatch = msg.match(/null value in column ['"]([^'"]+)['"]/i);
+          const nullCol = nullColMatch?.[1];
+          if (nullCol === 'phone_number' && candidateRow.phone_number === null) {
+            candidateRow.phone_number = '';
+            continue;
+          }
+          if (nullCol === 'full_name' && !candidateRow.full_name) {
+            candidateRow.full_name = 'کاربر میانجی';
+            continue;
+          }
         }
         const errCode = (error as any).code ? ` [${(error as any).code}]` : '';
         const errDetails = (error as any).details ? ` (${(error as any).details})` : '';

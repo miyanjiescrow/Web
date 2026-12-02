@@ -757,3 +757,65 @@ test('Supabase adapter normalizes bot OTP rows (Unix seconds & otp column), uppe
   assert.equal(storedRows[0].role, 'USER');
 });
 
+test('New bot /start users without phone map nullable phone_number, normalize camelCase fields, and recover from 23502 NOT NULL constraint', async () => {
+  const { SupabaseFirestoreAdapter, resolveTableTarget, docDataToTypedRow } = await import('../src/lib/supabaseDb.ts');
+
+  const userRow = docDataToTypedRow(resolveTableTarget('users'), '7788990011', {
+    id: '7788990011',
+    telegramId: '7788990011',
+    chatId: '7788990011',
+    fullName: 'کاربر تازه استارت‌زده',
+    phoneNumber: '',
+  });
+  assert.equal(userRow.telegram_id, '7788990011');
+  assert.equal(userRow.chat_id, 7788990011);
+  assert.equal(userRow.full_name, 'کاربر تازه استارت‌زده');
+  assert.equal(userRow.phone_number, null);
+
+  // If legacy schema enforces NOT NULL on phone_number, writeRaw retries with empty string cleanly
+  const saved: any[] = [];
+  let attempts = 0;
+  const notNullPhoneSupabase: any = {
+    from() {
+      return {
+        async upsert(payload: any) {
+          attempts += 1;
+          if (payload.phone_number === null) {
+            return {
+              error: {
+                code: '23502',
+                message: 'null value in column "phone_number" of relation "users" violates not-null constraint',
+              },
+            };
+          }
+          saved.push(payload);
+          return { error: null };
+        },
+        select() {
+          return {
+            eq() {
+              return {
+                async maybeSingle() {
+                  return { data: saved[0] || null, error: null };
+                },
+              };
+            },
+          };
+        },
+      };
+    },
+  };
+
+  const adapter = new SupabaseFirestoreAdapter(notNullPhoneSupabase);
+  await adapter.collection('users').doc('7788990011').set({
+    id: '7788990011',
+    telegramId: '7788990011',
+    fullName: 'Amir',
+  });
+  assert.equal(attempts >= 2, true);
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].phone_number, '');
+  assert.equal(saved[0].full_name, 'Amir');
+});
+
+

@@ -622,12 +622,16 @@ async function bootstrap() {
   const isProd = process.env.NODE_ENV === 'production' || process.env.RENDER === 'true';
   const useStaticDist = isProd && fs.existsSync(path.resolve('dist'));
 
-  // In-Memory Rate Limiter with bounded pruning
+  // In-Memory Rate Limiter with bounded pruning (higher limit for authenticated bot sync server IP)
   const rateLimitMap = new Map<string, { count: number; lastReset: number }>();
   app.use((req, res, next) => {
-    const ip = req.ip || 'unknown';
+    if (req.path === '/healthz' || req.path === '/api/health') {
+      return next();
+    }
+    const isBotRoute = req.path.startsWith('/api/bot/') || req.path.startsWith('/api/tgcloud/');
+    const ip = `${isBotRoute ? 'bot:' : ''}${req.ip || 'unknown'}`;
     const now = Date.now();
-    const limit = 120;
+    const limit = isBotRoute ? 2000 : 120;
     const windowMs = 60000;
 
     if (rateLimitMap.size > 1000) {
@@ -2127,6 +2131,14 @@ async function bootstrap() {
         }
       }
 
+      if (supabaseState.configured && !supabaseState.ready) {
+        pushRuntimeLog('error', 'auth', 'درخواست OTP هنگام قطع بودن اتصال Supabase', supabaseState.lastError || '');
+        return res.status(503).json({
+          success: false,
+          error: 'اتصال سرور سایت به دیتابیس Supabase برقرار نیست. لطفاً تنظیمات SUPABASE_URL و SUPABASE_SERVICE_ROLE_KEY سرور را بررسی کنید.',
+        });
+      }
+
       const foundUser = await findUserByPhone(canonicalPhone, coreDigits);
       const configuredBotToken = (process.env.BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || '').trim();
 
@@ -2146,7 +2158,7 @@ async function bootstrap() {
           success: false,
           needRegistration: true,
           normalizedPhone: canonicalPhone,
-          error: 'شماره همراه شما در سیستم میانجی و ربات ثبت نشده است. لطفا ابتدا ربات تلگرام را استارت کنید.',
+          error: 'شماره همراه شما هنوز در ربات و دیتابیس میانجی ثبت نشده است. لطفاً وارد ربات تلگرام شوید، /start را بزنید و شماره تماس خود را تایید کنید.',
         });
       }
 
@@ -3241,7 +3253,12 @@ async function bootstrap() {
   };
 
   const verifyBotSyncSecret = (req: express.Request): { ok: true } | { ok: false; status: number; error: string } => {
-    const explicitBotSecret = (process.env.BOT_SYNC_SECRET || '').trim();
+    const explicitBotSecret = (
+      process.env.BOT_SYNC_SECRET ||
+      process.env.BOT_SECRET ||
+      process.env.TELEGRAM_BOT_SECRET ||
+      ''
+    ).trim();
     const botToken = (process.env.BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || '').trim();
     const expectedSecret =
       explicitBotSecret ||
@@ -3257,11 +3274,18 @@ async function bootstrap() {
       };
     }
 
-    const providedHeader = String(req.headers['x-bot-secret'] || '').trim();
-    const bearerHeader =
-      typeof req.headers.authorization === 'string' && req.headers.authorization.startsWith('Bot ')
-        ? req.headers.authorization.slice(4).trim()
-        : '';
+    const providedHeader = String(
+      req.headers['x-bot-secret'] ||
+        req.headers['x-bot-sync-secret'] ||
+        req.headers['x-sync-secret'] ||
+        ''
+    ).trim();
+    const authHeaderStr = typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
+    const bearerHeader = authHeaderStr.startsWith('Bot ')
+      ? authHeaderStr.slice(4).trim()
+      : authHeaderStr.startsWith('Bearer ')
+      ? authHeaderStr.slice(7).trim()
+      : '';
     const suppliedSecret = providedHeader || bearerHeader;
 
     if (!suppliedSecret || !timingSafeEqualStr(suppliedSecret, expectedSecret)) {
@@ -3273,7 +3297,7 @@ async function bootstrap() {
     return { ok: true };
   };
 
-  // Bot Sync Endpoint: Telegram Bot registers or updates a user phone + telegramId (Authenticated via BOT_SYNC_SECRET)
+  // Bot Sync Endpoint: Telegram Bot registers or updates a user telegramId (+ optional phone) (Authenticated via BOT_SYNC_SECRET)
   app.post('/api/bot/register-user', async (req, res) => {
     try {
       const authCheck = verifyBotSyncSecret(req);
@@ -3281,9 +3305,15 @@ async function bootstrap() {
         return res.status(authCheck.status).json({ success: false, error: authCheck.error });
       }
 
-      const { telegramId, phone, fullName, username, chatId } = req.body || {};
-      if (!telegramId || !phone) {
-        return res.status(400).json({ success: false, error: 'telegramId and phone are required' });
+      const rawBody = req.body || {};
+      const telegramId = rawBody.telegramId ?? rawBody.telegram_id ?? rawBody.tg_id;
+      const phone = rawBody.phone ?? rawBody.phone_number ?? rawBody.phoneNumber ?? '';
+      const fullName = rawBody.fullName ?? rawBody.full_name;
+      const username = rawBody.username;
+      const chatId = rawBody.chatId ?? rawBody.chat_id;
+
+      if (!telegramId) {
+        return res.status(400).json({ success: false, error: 'telegramId is required' });
       }
 
       const userId = String(telegramId).trim();
@@ -3291,11 +3321,12 @@ async function bootstrap() {
         return res.status(400).json({ success: false, error: 'Invalid telegramId format' });
       }
 
-      const parsedPhone = parseIranMobile(phone);
-      const rawDigits = extractCleanPhone(phone);
+      const hasPhoneInput = String(phone || '').trim().length > 0;
+      const parsedPhone = hasPhoneInput ? parseIranMobile(phone) : { valid: false, core10: '', local: '', e164: '' };
+      const rawDigits = hasPhoneInput ? extractCleanPhone(phone) : '';
       const coreDigits = parsedPhone.valid ? parsedPhone.core10 : rawDigits.length >= 10 ? rawDigits.slice(-10) : '';
-      const cleanPhone = parsedPhone.valid ? parsedPhone.local : normalizeIranPhone(phone);
-      if (!coreDigits) {
+      const cleanPhone = parsedPhone.valid ? parsedPhone.local : hasPhoneInput ? normalizeIranPhone(phone) : '';
+      if (hasPhoneInput && !coreDigits) {
         return res.status(400).json({ success: false, error: 'Invalid phone number' });
       }
       const numericChatId =
@@ -3308,7 +3339,7 @@ async function bootstrap() {
         typeof username === 'string' && username.trim() ? username.trim().replace(/^@+/, '').slice(0, 64) : undefined;
 
       // Check if an existing web account already owns this phone; safely link telegram_id without splitting or zeroing wallets
-      const phoneOwner = await findUserByPhone(cleanPhone, coreDigits);
+      const phoneOwner = coreDigits ? await findUserByPhone(cleanPhone, coreDigits) : null;
       const ownerId = (process.env.OWNER_ID || '').trim();
       const adminId = (process.env.ADMIN_ID || '').trim();
 
@@ -3414,7 +3445,7 @@ async function bootstrap() {
       }
 
       const existingByTg = (await findUserByTelegramId(userId)) || memoryUsers.get(userId);
-      if (existingByTg?.phone_number && extractCleanPhone(existingByTg.phone_number).slice(-10) !== coreDigits) {
+      if (coreDigits && existingByTg?.phone_number && extractCleanPhone(existingByTg.phone_number).slice(-10) !== coreDigits) {
         return res.status(409).json({
           success: false,
           error: 'شماره همراه این حساب کاربری قبلاً تایید شده و قابل بازنویسی خودکار نیست.',
@@ -3422,15 +3453,17 @@ async function bootstrap() {
       }
 
       const safeName = String(fullName || existingByTg?.full_name || 'کاربر میانجی').trim().slice(0, 100);
-      const targetDocId = String(existingByTg?.id || userId);
+      let targetDocId = String(existingByTg?.id || userId);
       const preservedWallet = Math.max(0, Number(existingByTg?.wallet_balance ?? 0));
       const preservedLocked = Math.min(preservedWallet, Math.max(0, Number(existingByTg?.escrow_locked_balance ?? 0)));
+      const effectivePhone = cleanPhone || String(existingByTg?.phone_number || '');
+      const effectiveCore = coreDigits || String(existingByTg?.phone_core_digits || '');
       const userData: Record<string, any> = {
         id: targetDocId,
         telegram_id: userId,
         ...(numericChatId !== undefined ? { chat_id: numericChatId } : {}),
-        phone_number: cleanPhone,
-        phone_core_digits: coreDigits,
+        phone_number: effectivePhone,
+        ...(effectiveCore ? { phone_core_digits: effectiveCore } : {}),
         full_name: safeName,
         ...(cleanUsername ? { username: cleanUsername } : existingByTg?.username ? { username: existingByTg.username } : {}),
         kyc_status: existingByTg?.kyc_status || 'pending',
@@ -3449,7 +3482,7 @@ async function bootstrap() {
           if (snap.exists) {
             const existingData = snap.data() || {};
             const existingPhone = extractCleanPhone(existingData.phone_number || '');
-            if (existingPhone && existingPhone.slice(-10) !== coreDigits) {
+            if (coreDigits && existingPhone && existingPhone.slice(-10) !== coreDigits) {
               return res.status(409).json({
                 success: false,
                 error: 'شماره همراه این کاربر قبلاً ثبت شده و امکان تغییر بدون تایید وجود ندارد.',
@@ -3460,12 +3493,12 @@ async function bootstrap() {
               id: targetDocId,
               telegram_id: userId,
               ...(numericChatId !== undefined ? { chat_id: numericChatId } : {}),
-              phone_core_digits: coreDigits,
+              ...(coreDigits ? { phone_core_digits: coreDigits } : {}),
               full_name: fullName ? safeName : existingData.full_name || safeName,
               ...(cleanUsername ? { username: cleanUsername } : {}),
               updatedAt: FieldValue.serverTimestamp(),
             };
-            if (!existingPhone) {
+            if (cleanPhone && !existingPhone) {
               patch.phone_number = cleanPhone;
             }
             await strictFirestoreWrite(`users/${targetDocId}#bot-update`, () => docRef.set(patch, { merge: true }));
@@ -3477,15 +3510,42 @@ async function bootstrap() {
               updatedAt: new Date().toISOString(),
             });
           } else {
-            await strictFirestoreWrite(`users/${targetDocId}#bot-create`, () =>
-              docRef.set(
-                {
-                  ...userData,
-                  updatedAt: FieldValue.serverTimestamp(),
-                },
-                { merge: true }
-              )
-            );
+            try {
+              await strictFirestoreWrite(`users/${targetDocId}#bot-create`, () =>
+                docRef.set(
+                  {
+                    ...userData,
+                    updatedAt: FieldValue.serverTimestamp(),
+                  },
+                  { merge: true }
+                )
+              );
+            } catch (createErr: any) {
+              const errMsg = String(createErr?.message || '');
+              if (errMsg.includes('23505') || errMsg.includes('users_telegram_id_key') || errMsg.toLowerCase().includes('duplicate key')) {
+                const conflictUser = (await findUserByTelegramId(userId)) || (coreDigits ? await findUserByPhone(cleanPhone, coreDigits) : null);
+                if (conflictUser) {
+                  const { _col: _cCol, ...cleanConflict } = conflictUser;
+                  targetDocId = String(cleanConflict.id);
+                  const recoverPatch: Record<string, any> = {
+                    telegram_id: userId,
+                    ...(numericChatId !== undefined ? { chat_id: numericChatId } : {}),
+                    ...(cleanPhone && !cleanConflict.phone_number ? { phone_number: cleanPhone } : {}),
+                    ...(coreDigits && !cleanConflict.phone_core_digits ? { phone_core_digits: coreDigits } : {}),
+                    ...(cleanUsername && !cleanConflict.username ? { username: cleanUsername } : {}),
+                    updatedAt: FieldValue.serverTimestamp(),
+                  };
+                  await strictFirestoreWrite(`users/${targetDocId}#bot-create-recover`, () =>
+                    usersCol.doc(targetDocId).set(recoverPatch, { merge: true })
+                  );
+                  Object.assign(userData, { ...cleanConflict, ...recoverPatch, id: targetDocId });
+                } else {
+                  throw createErr;
+                }
+              } else {
+                throw createErr;
+              }
+            }
           }
         } catch (e) {
           pushRuntimeLog('error', 'bot_sync', `خطا در ذخیره کاربر ربات (${targetDocId})`, (e as Error)?.message);
@@ -3645,17 +3705,22 @@ async function bootstrap() {
       switch (action) {
         case 'ensure_user':
         case 'upsert_user': {
-          const rawUser = body.user || body.payload || body.data || (body.telegram_id || body.telegramId || body.phone || body.phone_number ? body : null);
+          const rawUser =
+            body.user ||
+            body.payload ||
+            body.data ||
+            (body.telegram_id || body.telegramId || body.tg_id || body.userId || body.id || body.phone || body.phone_number || body.phoneNumber
+              ? body
+              : null);
           if (!rawUser || typeof rawUser !== 'object') {
             return res.status(400).json({ success: false, error: 'داده user نامعتبر است.' });
           }
           const preserveExistingBalances = action === 'ensure_user' ? true : body.preserveExistingBalances !== false;
-          const tgId = rawUser.telegram_id
-            ? String(rawUser.telegram_id).trim()
-            : rawUser.telegramId
-            ? String(rawUser.telegramId).trim()
-            : '';
-          const rawPhoneInput = rawUser.phone_number ?? rawUser.phone ?? '';
+          const tgIdRaw = rawUser.telegram_id ?? rawUser.telegramId ?? rawUser.tg_id;
+          const tgId = tgIdRaw ? String(tgIdRaw).trim() : '';
+          const rawUidInput = rawUser.id ?? rawUser.userId ?? rawUser.user_id;
+          const rawUid = rawUidInput ? String(rawUidInput).trim() : '';
+          const rawPhoneInput = rawUser.phone_number ?? rawUser.phone ?? rawUser.phoneNumber ?? '';
           const parsedPhone = parseIranMobile(rawPhoneInput);
           const cleanPhone = parsedPhone.valid
             ? parsedPhone.local
@@ -3669,16 +3734,16 @@ async function bootstrap() {
             : getPhoneCore10(cleanPhone);
 
           let existing: any = null;
-          if (rawUser.id) existing = await getUserById(String(rawUser.id));
+          if (rawUid) existing = await getUserById(rawUid);
           if (!existing && tgId) existing = await findUserByTelegramId(tgId);
           if (!existing && coreDigits) existing = await findUserByPhone(cleanPhone || coreDigits, coreDigits);
 
-          const resolvedId = String(existing?.id || rawUser.id || (coreDigits ? `u_${coreDigits}` : tgId));
+          let resolvedId = String(existing?.id || rawUid || (coreDigits ? `u_${coreDigits}` : tgId));
           if (!resolvedId) {
             return res.status(400).json({ success: false, error: 'شناسه کاربر (id / telegram_id / phone) یافت نشد.' });
           }
 
-          const { _col, ...cleanExisting } = existing || {};
+          let { _col, ...cleanExisting } = existing || {};
           const incomingWallet =
             rawUser.wallet_balance !== undefined ? Math.max(0, Math.round(Number(rawUser.wallet_balance) || 0)) : undefined;
           const incomingLocked =
@@ -3686,15 +3751,15 @@ async function bootstrap() {
               ? Math.max(0, Math.round(Number(rawUser.escrow_locked_balance) || 0))
               : undefined;
 
-          const nextWallet =
+          let nextWallet =
             existing && preserveExistingBalances
               ? Math.max(0, Number(cleanExisting.wallet_balance ?? 0))
               : incomingWallet ?? Math.max(0, Number(cleanExisting.wallet_balance ?? 0));
-          const nextLockedRaw =
+          let nextLockedRaw =
             existing && preserveExistingBalances
               ? Math.max(0, Number(cleanExisting.escrow_locked_balance ?? 0))
               : incomingLocked ?? Math.max(0, Number(cleanExisting.escrow_locked_balance ?? 0));
-          const nextLocked = Math.min(nextWallet, Math.max(0, nextLockedRaw));
+          let nextLocked = Math.min(nextWallet, Math.max(0, nextLockedRaw));
 
           const numericChatId =
             rawUser.chat_id !== undefined && /^-?\d+$/.test(String(rawUser.chat_id).trim())
@@ -3705,16 +3770,26 @@ async function bootstrap() {
               ? Number(tgId)
               : cleanExisting.chat_id;
 
+          const incomingFullName = String(rawUser.full_name ?? rawUser.fullName ?? '').trim().slice(0, 100);
+          const incomingUsername = rawUser.username ? String(rawUser.username).trim().replace(/^@+/, '').slice(0, 64) : undefined;
+
           const safeRawUser = { ...rawUser };
           delete (safeRawUser as any).wallet_balance;
           delete (safeRawUser as any).escrow_locked_balance;
           delete (safeRawUser as any).action;
+          delete (safeRawUser as any).telegramId;
+          delete (safeRawUser as any).chatId;
+          delete (safeRawUser as any).fullName;
+          delete (safeRawUser as any).phoneNumber;
+          delete (safeRawUser as any).userId;
 
           const dbWritePatch: Record<string, any> = {
             ...safeRawUser,
             id: resolvedId,
             ...(tgId ? { telegram_id: tgId } : cleanExisting.telegram_id ? { telegram_id: cleanExisting.telegram_id } : {}),
             ...(numericChatId !== undefined ? { chat_id: numericChatId } : {}),
+            ...(incomingFullName ? { full_name: incomingFullName } : cleanExisting.full_name ? { full_name: cleanExisting.full_name } : {}),
+            ...(incomingUsername ? { username: incomingUsername } : cleanExisting.username ? { username: cleanExisting.username } : {}),
             ...(cleanPhone ? { phone_number: cleanPhone } : cleanExisting.phone_number ? { phone_number: cleanExisting.phone_number } : {}),
             ...(coreDigits ? { phone_core_digits: coreDigits } : {}),
             ...(!existing || !preserveExistingBalances ? { wallet_balance: nextWallet, escrow_locked_balance: nextLocked } : {}),
@@ -3722,13 +3797,49 @@ async function bootstrap() {
           };
           delete dbWritePatch._col;
 
-          await strictFirestoreWrite(`users/${resolvedId}#tgcloud-${action}`, (db) =>
-            db.collection('users').doc(resolvedId).set({ ...dbWritePatch, updatedAt: FieldValue.serverTimestamp() }, { merge: true })
-          );
+          try {
+            await strictFirestoreWrite(`users/${resolvedId}#tgcloud-${action}`, (db) =>
+              db.collection('users').doc(resolvedId).set({ ...dbWritePatch, updatedAt: FieldValue.serverTimestamp() }, { merge: true })
+            );
+          } catch (writeErr: any) {
+            const errMsg = String(writeErr?.message || '');
+            if (errMsg.includes('23505') || errMsg.includes('users_telegram_id_key') || errMsg.toLowerCase().includes('duplicate key')) {
+              const conflictExisting =
+                (tgId ? await findUserByTelegramId(tgId) : null) ||
+                (coreDigits ? await findUserByPhone(cleanPhone || coreDigits, coreDigits) : null);
+              if (conflictExisting) {
+                const { _col: _cCol, ...cleanConflict } = conflictExisting;
+                cleanExisting = cleanConflict;
+                resolvedId = String(cleanConflict.id);
+                nextWallet = Math.max(0, Number(cleanConflict.wallet_balance ?? nextWallet));
+                nextLocked = Math.min(nextWallet, Math.max(0, Number(cleanConflict.escrow_locked_balance ?? nextLocked)));
+                const recoverPatch: Record<string, any> = {
+                  ...(tgId && !cleanConflict.telegram_id ? { telegram_id: tgId } : {}),
+                  ...(numericChatId !== undefined && !cleanConflict.chat_id ? { chat_id: numericChatId } : {}),
+                  ...(cleanPhone && !cleanConflict.phone_number ? { phone_number: cleanPhone } : {}),
+                  ...(coreDigits && !cleanConflict.phone_core_digits ? { phone_core_digits: coreDigits } : {}),
+                  ...(incomingFullName && !cleanConflict.full_name ? { full_name: incomingFullName } : {}),
+                  ...(incomingUsername && !cleanConflict.username ? { username: incomingUsername } : {}),
+                  updated_at: nowIso,
+                  updatedAt: FieldValue.serverTimestamp(),
+                };
+                await strictFirestoreWrite(`users/${resolvedId}#tgcloud-${action}-recover`, (db) =>
+                  db.collection('users').doc(resolvedId).set(recoverPatch, { merge: true })
+                );
+                Object.assign(dbWritePatch, recoverPatch, { id: resolvedId });
+                pushRuntimeLog('warn', 'bot_sync', `ادغام خودکار تداخل کلید یکتا در ${action} (${resolvedId})`, errMsg);
+              } else {
+                throw writeErr;
+              }
+            } else {
+              throw writeErr;
+            }
+          }
 
           const mergedUser: Record<string, any> = {
             ...cleanExisting,
             ...dbWritePatch,
+            id: resolvedId,
             wallet_balance: nextWallet,
             escrow_locked_balance: nextLocked,
           };
@@ -7574,7 +7685,12 @@ async function bootstrap() {
     const expMs = expNum < 1e12 ? expNum * 1000 : expNum;
     if (Date.now() > expMs) return { ok: false, reason: 'expired' };
 
-    const explicitBotSecret = (process.env.BOT_SYNC_SECRET || '').trim();
+    const explicitBotSecret = (
+      process.env.BOT_SYNC_SECRET ||
+      process.env.BOT_SECRET ||
+      process.env.TELEGRAM_BOT_SECRET ||
+      ''
+    ).trim();
     const botToken = (process.env.BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || '').trim();
     const derivedBotSyncSecret = botToken
       ? crypto.createHmac('sha256', 'mianji-bot-sync').update(botToken).digest('hex')
@@ -13068,7 +13184,13 @@ async function bootstrap() {
       const persistence = getPersistenceStatus();
       const botTokenOk = Boolean((process.env.BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || '').trim());
       const botUsernameOk = Boolean((process.env.BOT_USERNAME || process.env.TELEGRAM_BOT_USERNAME || '').trim() || cachedBotUsername);
-      const botSyncOk = Boolean((process.env.BOT_SYNC_SECRET || '').trim() || botTokenOk);
+      const botSyncSecretVal = (
+        process.env.BOT_SYNC_SECRET ||
+        process.env.BOT_SECRET ||
+        process.env.TELEGRAM_BOT_SECRET ||
+        ''
+      ).trim();
+      const botSyncOk = Boolean(botSyncSecretVal || botTokenOk);
       const sessionSecretOk = Boolean((process.env.ADMIN_SESSION_SECRET || '').trim());
       const appUrlOk = Boolean((process.env.APP_URL || process.env.APP_PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || process.env.PUBLIC_APP_URL || '').trim());
       const vapidOk = Boolean((process.env.VAPID_PUBLIC_KEY || '').trim() && (process.env.VAPID_PRIVATE_KEY || '').trim());
@@ -13111,7 +13233,7 @@ async function bootstrap() {
           label: 'همگام‌سازی امن ربات و سایت (BOT_SYNC_SECRET)',
           ok: botSyncOk,
           severity: 'important',
-          detail: (process.env.BOT_SYNC_SECRET || '').trim() ? 'کلید اختصاصی همگام‌سازی تنظیم شده' : botTokenOk ? 'از BOT_TOKEN به عنوان fallback استفاده می‌شود' : 'تنظیم نشده',
+          detail: botSyncSecretVal ? 'کلید اختصاصی همگام‌سازی تنظیم شده' : botTokenOk ? 'از BOT_TOKEN به عنوان fallback استفاده می‌شود' : 'تنظیم نشده',
         },
         {
           id: 'app_url',
