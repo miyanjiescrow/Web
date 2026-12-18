@@ -17,7 +17,7 @@ service cloud.firestore {
         (request.auth.token.email in ['miyanjiescrow@gmail.com', 'mianjipay@gmail.com'] && request.auth.token.email_verified == true) ||
         (
           exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', 'user') in ['owner', 'admin']
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', 'user') in ['owner', 'admin', 'support']
         )
       );
     }
@@ -67,7 +67,7 @@ service cloud.firestore {
              (!('avatar_url' in data) || (data.avatar_url is string && data.avatar_url.size() <= 2048)) &&
              (!('saved_cards' in data) || (data.saved_cards is list && data.saved_cards.size() <= 10)) &&
              (!('sessions_revoked_before' in data) || (data.sessions_revoked_before is number && data.sessions_revoked_before >= 0)) &&
-             (!('role' in data) || data.role in ['user', 'admin', 'owner']) &&
+             (!('role' in data) || data.role in ['user', 'support', 'admin', 'owner']) &&
              (!('permissions' in data) || data.permissions is map) &&
              data.kyc_status in ['pending', 'verified', 'rejected'] &&
              data.wallet_balance is number && data.wallet_balance >= 0 &&
@@ -695,6 +695,16 @@ service cloud.firestore {
                     incoming().status == 'pending' &&
                     incoming().amount is number && incoming().amount > 0;
       allow update: if isValidId(reqId) && isAdmin();
+    }
+
+    match /pending_receipts/{receiptId} {
+      allow get: if isValidId(receiptId) && isSignedIn() && (existing().user_id == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().user_id == request.auth.uid || isAdmin());
+      allow create: if isValidId(receiptId) && isSignedIn() &&
+                    incoming().user_id == request.auth.uid &&
+                    incoming().status == 'pending' &&
+                    incoming().amount is number && incoming().amount > 0;
+      allow update: if isValidId(receiptId) && isAdmin();
     }
 
     match /support_tickets/{ticketId} {

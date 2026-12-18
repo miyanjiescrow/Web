@@ -26,6 +26,8 @@ import {
   ADMIN_PERMISSION_META,
   AdminPermissions,
   DEFAULT_ADMIN_PERMISSIONS,
+  DEFAULT_SUPPORT_PERMISSIONS,
+  isStaffRole,
   normalizeAdminPermissions,
 } from '../lib/adminPermissions';
 import { getPhoneCore10, parseIranMobile } from '../lib/dealSync';
@@ -197,7 +199,7 @@ export default function AdminUserManager({
       if (filterTab === 'blocked' && !u.is_blocked) return false;
       if (filterTab === 'verified' && u.kyc_status !== 'verified') return false;
       if (filterTab === 'pending' && u.kyc_status !== 'pending') return false;
-      if (filterTab === 'staff' && u.role !== 'owner' && u.role !== 'admin') return false;
+      if (filterTab === 'staff' && !isStaffRole(u.role)) return false;
 
       if (!q) return true;
       const name = String(u.full_name || '').toLowerCase();
@@ -271,7 +273,7 @@ export default function AdminUserManager({
         is_deal_locked: Boolean(editForm.is_deal_locked),
         admin_note: editForm.admin_note.trim(),
         national_id: normalizeDigits(editForm.national_id || '').replace(/[^0-9]/g, ''),
-        ...(isOwner && editForm.role === 'admin' ? { permissions: editForm.permissions } : {}),
+        ...(isOwner && (editForm.role === 'admin' || editForm.role === 'support') ? { permissions: editForm.permissions } : {}),
       };
 
       const res = await fetch(`/api/admin/users/${encodeURIComponent(selectedUser.id)}`, {
@@ -413,7 +415,7 @@ export default function AdminUserManager({
           max_deal_amount: Number(normalizeDigits(createForm.max_deal_amount).replace(/[^0-9]/g, '') || 0),
           daily_withdraw_limit: Number(normalizeDigits(createForm.daily_withdraw_limit).replace(/[^0-9]/g, '') || 0),
           max_active_deals: Number(normalizeDigits(createForm.max_active_deals).replace(/[^0-9]/g, '') || 0),
-          ...(isOwner && createForm.role === 'admin' ? { permissions: createForm.permissions } : {}),
+          ...(isOwner && (createForm.role === 'admin' || createForm.role === 'support') ? { permissions: createForm.permissions } : {}),
         }),
       });
       const data = await res.json();
@@ -503,7 +505,7 @@ export default function AdminUserManager({
             { id: 'blocked', label: `مسدودها (${users.filter((u) => u.is_blocked).length})` },
             { id: 'verified', label: `تایید شده (${users.filter((u) => u.kyc_status === 'verified').length})` },
             { id: 'pending', label: `در انتظار احراز (${users.filter((u) => u.kyc_status === 'pending').length})` },
-            { id: 'staff', label: `مدیران (${users.filter((u) => u.role === 'owner' || u.role === 'admin').length})` },
+            { id: 'staff', label: `تیم مدیریت و پشتیبانی (${users.filter((u) => isStaffRole(u.role)).length})` },
           ].map((tab) => (
             <button
               key={tab.id}
@@ -552,8 +554,8 @@ export default function AdminUserManager({
       ) : (
         <div className="space-y-2.5">
           {filteredUsers.map((u) => {
-            const canModify = isOwner || u.role !== 'owner';
-            const canImpersonate = isOwner || (u.role !== 'owner' && u.role !== 'admin');
+            const canModify = isOwner || !isStaffRole(u.role);
+            const canImpersonate = isOwner || !isStaffRole(u.role);
             return (
               <div
                 key={u.id}
@@ -570,6 +572,8 @@ export default function AdminUserManager({
                         ? 'bg-amber-500/15 text-amber-500'
                         : u.role === 'admin'
                         ? 'bg-blue-500/15 text-blue-500'
+                        : u.role === 'support'
+                        ? 'bg-emerald-500/15 text-emerald-500'
                         : 'bg-slate-100 dark:bg-white/[0.08] text-slate-700 dark:text-white'
                     }`}
                   >
@@ -586,6 +590,11 @@ export default function AdminUserManager({
                       {u.role === 'admin' && (
                         <span className="px-2 py-0.5 rounded-md bg-blue-500/15 text-blue-600 dark:text-blue-300 text-[10px] font-black">
                           ادمین
+                        </span>
+                      )}
+                      {u.role === 'support' && (
+                        <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 text-[10px] font-black">
+                          پشتیبان
                         </span>
                       )}
                       {u.kyc_status === 'verified' ? (
@@ -631,8 +640,8 @@ export default function AdminUserManager({
                         سقف معامله: {(u.max_deal_amount || globalLimits.default_max_deal_amount).toLocaleString()} ت
                       </span>
                     </div>
-                    {u.role === 'admin' && (() => {
-                      const perms = normalizeAdminPermissions(u.permissions);
+                    {(u.role === 'admin' || u.role === 'support') && (() => {
+                      const perms = normalizeAdminPermissions(u.permissions, u.role);
                       const granted = ADMIN_PERMISSION_META.filter((m) => perms[m.key]);
                       return (
                         <div className="flex flex-wrap items-center gap-1 pt-0.5">
@@ -774,10 +783,22 @@ export default function AdminUserManager({
                   <select
                     value={editForm.role}
                     disabled={!isOwner}
-                    onChange={(e) => setEditForm((p: any) => ({ ...p, role: e.target.value }))}
+                    onChange={(e) => {
+                      const nextRole = e.target.value;
+                      setEditForm((p: any) => ({
+                        ...p,
+                        role: nextRole,
+                        ...(nextRole === 'support'
+                          ? { permissions: { ...DEFAULT_SUPPORT_PERMISSIONS } }
+                          : nextRole === 'admin'
+                          ? { permissions: { ...DEFAULT_ADMIN_PERMISSIONS } }
+                          : {}),
+                      }));
+                    }}
                     className="input-refined !h-11 text-[14px] px-3 disabled:opacity-50"
                   >
                     <option value="user">کاربر</option>
+                    <option value="support">پشتیبان</option>
                     <option value="admin">ادمین</option>
                     <option value="owner">مالک کل</option>
                   </select>
@@ -795,12 +816,12 @@ export default function AdminUserManager({
                   className="input-refined !h-11 text-[14px] font-sans tabular-nums"
                 />
               </div>
-              {isOwner && editForm.role === 'admin' && (
+              {isOwner && (editForm.role === 'admin' || editForm.role === 'support') && (
                 <div className="md:col-span-2 p-3.5 rounded-2xl bg-blue-500/5 border border-blue-500/20 space-y-2.5">
                   <div className="flex items-center justify-between">
                     <span className="text-[11px] font-black text-blue-600 dark:text-blue-300 flex items-center gap-1.5">
                       <Shield size={14} />
-                      سطوح دسترسی این ادمین (RBAC)
+                      سطوح دسترسی این {editForm.role === 'support' ? 'پشتیبان' : 'ادمین'} (RBAC)
                     </span>
                     <span className="text-[10px] text-slate-400">قابل تنظیم توسط مالک کل</span>
                   </div>
@@ -1134,7 +1155,7 @@ export default function AdminUserManager({
                 <CheckCircle2 size={16} />
                 {saving ? 'در حال ذخیره...' : 'ذخیره تمام تغییرات'}
               </button>
-              {(isOwner || (selectedUser.role !== 'owner' && selectedUser.role !== 'admin')) &&
+              {(isOwner || !isStaffRole(selectedUser.role)) &&
                 String(selectedUser.id) !== String(currentUser?.id) && (
                   <button
                     type="button"
@@ -1415,10 +1436,22 @@ export default function AdminUserManager({
                 <select
                   value={createForm.role}
                   disabled={!isOwner}
-                  onChange={(e) => setCreateForm((p) => ({ ...p, role: e.target.value }))}
+                  onChange={(e) => {
+                    const nextRole = e.target.value;
+                    setCreateForm((p) => ({
+                      ...p,
+                      role: nextRole,
+                      ...(nextRole === 'support'
+                        ? { permissions: { ...DEFAULT_SUPPORT_PERMISSIONS } }
+                        : nextRole === 'admin'
+                        ? { permissions: { ...DEFAULT_ADMIN_PERMISSIONS } }
+                        : {}),
+                    }));
+                  }}
                   className="input-refined !h-11 text-[14px] px-3 disabled:opacity-50"
                 >
                   <option value="user">کاربر عادی</option>
+                  <option value="support">پشتیبان</option>
                   <option value="admin">ادمین</option>
                 </select>
               </div>
@@ -1450,9 +1483,11 @@ export default function AdminUserManager({
                   className="input-refined !h-10 text-[14px] font-sans tabular-nums"
                 />
               </div>
-              {isOwner && createForm.role === 'admin' && (
+              {isOwner && (createForm.role === 'admin' || createForm.role === 'support') && (
                 <div className="p-3 rounded-2xl bg-blue-500/5 border border-blue-500/20 space-y-2">
-                  <span className="text-[11px] font-black text-blue-600 dark:text-blue-300 block">دسترسی‌های اولیه ادمین</span>
+                  <span className="text-[11px] font-black text-blue-600 dark:text-blue-300 block">
+                    دسترسی‌های اولیه {createForm.role === 'support' ? 'پشتیبان' : 'ادمین'}
+                  </span>
                   <div className="space-y-1.5">
                     {ADMIN_PERMISSION_META.map((perm) => (
                       <label key={perm.key} className="flex items-center justify-between text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer">

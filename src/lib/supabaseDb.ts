@@ -303,10 +303,14 @@ export function rowToDocData(target: TableTarget, row: any): Record<string, any>
   const table = target.table;
 
   if (table === 'users') {
-    const rawRole = String(row.role ?? jsonPayload.role ?? 'user').trim().toLowerCase();
+    const rawJsonRole = String(jsonPayload.role ?? '').trim().toLowerCase();
+    const rawColRole = String(row.role ?? '').trim().toLowerCase();
+    const rawRole = rawColRole || rawJsonRole || 'user';
     const normalizedRole =
       rawRole === 'owner' || rawRole === 'super_admin'
         ? 'owner'
+        : rawJsonRole === 'support' || rawRole === 'support'
+        ? 'support'
         : rawRole === 'admin' || rawRole === 'moderator' || rawRole === 'staff'
         ? 'admin'
         : 'user';
@@ -524,6 +528,30 @@ export function rowToDocData(target: TableTarget, row: any): Record<string, any>
     };
   }
 
+  if (table === 'pending_receipts') {
+    const fileId = row.file_id ?? jsonPayload.file_id ?? null;
+    const slipImageUrl = jsonPayload.slip_image_url ?? (typeof fileId === 'string' && /^(https?:\/\/|\/api\/media\/)/i.test(fileId) ? fileId : undefined);
+    return {
+      ...jsonPayload,
+      id: String(row.id ?? jsonPayload.id ?? ''),
+      type: String(row.type ?? jsonPayload.type ?? 'wallet'),
+      related_id: String(row.related_id ?? jsonPayload.related_id ?? jsonPayload.contract_id ?? ''),
+      user_id: String(row.user_id ?? jsonPayload.user_id ?? ''),
+      amount: Number(row.amount ?? jsonPayload.amount ?? 0),
+      status: String(row.status ?? jsonPayload.status ?? 'pending'),
+      ...(fileId ? { file_id: String(fileId) } : {}),
+      ...(slipImageUrl ? { slip_image_url: String(slipImageUrl) } : {}),
+      ...(row.description || jsonPayload.description || jsonPayload.receipt_text
+        ? {
+            description: String(row.description ?? jsonPayload.description ?? jsonPayload.receipt_text ?? ''),
+            receipt_text: String(jsonPayload.receipt_text ?? row.description ?? jsonPayload.description ?? ''),
+          }
+        : {}),
+      created_at: jsonPayload.created_at || row.created_at,
+      updated_at: jsonPayload.updated_at || row.updated_at,
+    };
+  }
+
   if (table === 'app_documents') {
     return {
       ...jsonPayload,
@@ -558,7 +586,7 @@ export function docDataToTypedRow(target: TableTarget, docId: string, docData: R
       : extractPhoneCore10Digits(phoneStr);
     const savedCards = Array.isArray(docData.saved_cards) ? docData.saved_cards : [];
     const rawRole = String(docData.role || 'user').trim().toLowerCase();
-    const role = rawRole === 'owner' || rawRole === 'admin' || rawRole === 'user' ? rawRole : 'user';
+    const role = rawRole === 'owner' || rawRole === 'admin' || rawRole === 'support' || rawRole === 'user' ? rawRole : 'user';
     const rawKyc = String(docData.kyc_status || 'pending').trim().toLowerCase();
     const kyc =
       rawKyc === 'approved'
@@ -758,7 +786,7 @@ export function docDataToTypedRow(target: TableTarget, docId: string, docData: R
       user_id: String(docData.user_id || ''),
       file_id: docData.file_id ? String(docData.file_id) : docData.slip_image_url ? String(docData.slip_image_url) : null,
       amount: Math.max(0, Math.round(Number(docData.amount || 0))),
-      description: docData.description ? String(docData.description) : null,
+      description: docData.description ? String(docData.description) : docData.receipt_text ? String(docData.receipt_text) : null,
       status: allowedStatus.includes(String(docData.status)) ? String(docData.status) : 'pending',
       data: cleanJson,
       updated_at: nowIso,
@@ -1238,6 +1266,8 @@ export class SupabaseDocRef {
         target.table === 'users' && candidateRow.role !== undefined
           ? String(candidateRow.role).toLowerCase() === 'owner'
             ? ['OWNER', 'SUPER_ADMIN', 'ADMIN', 'admin']
+            : String(candidateRow.role).toLowerCase() === 'support'
+            ? ['SUPPORT', 'STAFF', 'MODERATOR', 'ADMIN', 'admin', 'USER']
             : String(candidateRow.role).toLowerCase() === 'admin'
             ? ['ADMIN', 'MODERATOR', 'STAFF']
             : ['USER', 'MEMBER', 'CUSTOMER', '__DELETE__']

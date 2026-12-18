@@ -54,7 +54,10 @@ import {
   ADMIN_PERMISSION_META,
   AdminPermissionKey,
   AdminPermissions,
+  DEFAULT_ADMIN_PERMISSIONS,
+  DEFAULT_SUPPORT_PERMISSIONS,
   hasAdminPermission,
+  isStaffRole,
   normalizeAdminPermissions,
 } from './lib/adminPermissions';
 import {
@@ -2339,6 +2342,7 @@ export default function App() {
                   isDebug={isDebug}
                   notify={notify}
                   botUsername={botUsername}
+                  platformLimits={platformLimits}
                   onOpenDirectChat={async (targetUserId: string) => {
                     try {
                       const res = await apiFetch<{ success: boolean; chat?: { id: string } }>('/api/chats/direct/open', {
@@ -3982,6 +3986,7 @@ function DealDetailView({
   isDebug,
   notify,
   botUsername,
+  platformLimits,
   onOpenDirectChat,
   onDealUpdated,
 }: any) {
@@ -4005,6 +4010,16 @@ function DealDetailView({
   const [reviewScore, setReviewScore] = useState(5);
   const [reviewComment, setReviewComment] = useState('');
   const [submittingReview, setSubmittingReview] = useState(false);
+  const [receiptModalOpen, setReceiptModalOpen] = useState(false);
+  const [receiptAmountInput, setReceiptAmountInput] = useState('');
+  const [receiptTransferTime, setReceiptTransferTime] = useState('');
+  const [receiptSourceCard, setReceiptSourceCard] = useState('');
+  const [receiptRefCode, setReceiptRefCode] = useState('');
+  const [receiptNote, setReceiptNote] = useState('');
+  const [receiptSlipUrl, setReceiptSlipUrl] = useState('');
+  const [uploadingReceiptSlip, setUploadingReceiptSlip] = useState(false);
+  const [submittingReceipt, setSubmittingReceipt] = useState(false);
+  const receiptFileInputRef = useRef<HTMLInputElement | null>(null);
   const [pendingActionConfirm, setPendingActionConfirm] = useState<{
     title: string;
     description: string;
@@ -4810,6 +4825,18 @@ function DealDetailView({
             </div>
           )}
 
+          {canonicalStatus === 'awaiting_receipt_approval' && (
+            <div className="p-4 bg-amber-500/10 border border-amber-500/35 rounded-2xl flex items-start gap-2.5 text-right">
+              <Clock className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
+              <div className="space-y-1 flex-1">
+                <p className="text-xs font-black text-slate-900 dark:text-white">فیش کارت‌به‌کارت در انتظار تایید مالک/پشتیبان است</p>
+                <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                  فیش پرداخت شما ثبت شده است. بلافاصله پس از بررسی ساعت و مبلغ توسط مالک یا پشتیبان، مبلغ در حساب امانت قفل و معامله فعال می‌شود.
+                </p>
+              </div>
+            </div>
+          )}
+
           {insufficientForEscrow && (
             <div className="p-4 bg-amber-500/10 border border-amber-500/30 rounded-2xl space-y-3 text-right">
               <div className="flex items-start gap-2.5">
@@ -4821,13 +4848,29 @@ function DealDetailView({
                   </p>
                 </div>
               </div>
-              <button
-                onClick={() => setView('wallet')}
-                className="w-full h-10 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-xs font-black flex items-center justify-center gap-2 transition-all active:scale-95"
-              >
-                <Wallet size={15} />
-                افزایش موجودی کیف پول
-              </button>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const now = new Date();
+                    setReceiptAmountInput(String(employerPayable));
+                    setReceiptTransferTime(`${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`);
+                    setReceiptModalOpen(true);
+                  }}
+                  className="w-full h-10 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black flex items-center justify-center gap-2 transition-all active:scale-95"
+                >
+                  <CreditCard size={15} />
+                  پرداخت کارت‌به‌کارت و ارسال فیش
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setView('wallet')}
+                  className="w-full h-10 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-xs font-black flex items-center justify-center gap-2 transition-all active:scale-95"
+                >
+                  <Wallet size={15} />
+                  افزایش موجودی کیف پول
+                </button>
+              </div>
             </div>
           )}
 
@@ -4943,6 +4986,21 @@ function DealDetailView({
               <Camera size={18} />
               امضای حضوری (اسکن QR)
             </button>
+            {isBuyer && canonicalStatus === 'awaiting_payment' && !insufficientForEscrow && (
+              <button
+                type="button"
+                onClick={() => {
+                  const now = new Date();
+                  setReceiptAmountInput(String(employerPayable));
+                  setReceiptTransferTime(`${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`);
+                  setReceiptModalOpen(true);
+                }}
+                className="w-full h-12 bg-emerald-600 hover:bg-emerald-700 text-white rounded-2xl font-black text-xs flex items-center justify-center gap-2.5 transition-all active:scale-95"
+              >
+                <CreditCard size={17} />
+                پرداخت کارت‌به‌کارت و ارسال فیش معامله
+              </button>
+            )}
             {actions.map((act, idx) => (
               <button
                 key={idx}
@@ -5231,6 +5289,216 @@ function DealDetailView({
         currentUser={user}
         onClose={() => setShowPrintModal(false)}
       />
+
+      <AnimatePresence>
+        {receiptModalOpen && (
+          <div className="fixed inset-0 z-[260] flex items-end sm:items-center justify-center p-4 bg-black/65 backdrop-blur-sm">
+            <motion.div
+              initial={{ opacity: 0, y: 24, scale: 0.98 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 24, scale: 0.98 }}
+              className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-3xl bg-white dark:bg-[#131924] border border-slate-200 dark:border-white/[0.1] p-5 space-y-4 shadow-2xl"
+            >
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-black text-slate-900 dark:text-white">پرداخت کارت‌به‌کارت معامله</h3>
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    شماره مرجع اختیاری است؛ تایید فیش بر اساس ساعت و مبلغ واریز انجام می‌شود.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setReceiptModalOpen(false)}
+                  className="w-9 h-9 rounded-xl bg-slate-100 dark:bg-white/10 flex items-center justify-center text-slate-600 dark:text-slate-200"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              {platformLimits?.deposit_card_number ? (
+                <div className="p-3.5 rounded-2xl bg-blue-600/10 border border-blue-500/25 space-y-2 text-right">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-black text-blue-600 dark:text-blue-300">حساب مقصد واریز</span>
+                    {detectIranianBankName(platformLimits.deposit_card_number) && (
+                      <span className="text-[10px] font-bold text-slate-600 dark:text-slate-300">
+                        {detectIranianBankName(platformLimits.deposit_card_number)}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center justify-between gap-2 bg-white/80 dark:bg-[#0e1420] rounded-xl px-3 py-2 border border-slate-200/80 dark:border-white/[0.08]">
+                    <span dir="ltr" className="font-sans text-sm font-black tracking-wider text-slate-900 dark:text-white tabular-nums">
+                      {formatIranianCard(platformLimits.deposit_card_number)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(String(platformLimits.deposit_card_number).replace(/[^0-9]/g, ''));
+                        notify('شماره کارت مقصد کپی شد', 'success');
+                      }}
+                      className="h-7 px-2.5 rounded-lg bg-blue-600 text-white text-[10px] font-black flex items-center gap-1 shrink-0"
+                    >
+                      <Copy size={11} /> کپی
+                    </button>
+                  </div>
+                  {platformLimits.deposit_card_holder && (
+                    <p className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                      به نام: <span className="font-black">{platformLimits.deposit_card_holder}</span>
+                    </p>
+                  )}
+                  {platformLimits.deposit_note && (
+                    <p className="text-[10px] text-slate-500 dark:text-slate-300 leading-relaxed">{platformLimits.deposit_note}</p>
+                  )}
+                </div>
+              ) : (
+                <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/25 text-[11px] font-bold text-amber-700 dark:text-amber-300">
+                  شماره کارت مقصد هنوز ثبت نشده است؛ پیش از واریز با پشتیبانی هماهنگ کنید.
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div className="space-y-1">
+                  <label className="text-[10px] font-black text-slate-500 dark:text-slate-300 block">مبلغ واریزی (تومان)</label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    dir="ltr"
+                    value={receiptAmountInput}
+                    onChange={(e) => setReceiptAmountInput(normalizeDigits(e.target.value).replace(/[^0-9]/g, ''))}
+                    className="input-refined !h-11 text-center font-sans tabular-nums text-[13px]"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[10px] font-black text-slate-500 dark:text-slate-300 block">ساعت واریز (مهم)</label>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    placeholder="مثال: 14:35"
+                    value={receiptTransferTime}
+                    onChange={(e) => setReceiptTransferTime(e.target.value)}
+                    className="input-refined !h-11 text-center font-sans tabular-nums text-[13px]"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[10px] font-bold text-slate-500 dark:text-slate-300 block">شماره کارت مبدأ (اختیاری)</label>
+                <input
+                  type="text"
+                  dir="ltr"
+                  placeholder="۱۶ رقم یا ۴ رقم آخر کارت"
+                  value={receiptSourceCard}
+                  onChange={(e) => setReceiptSourceCard(formatCardInputLive(e.target.value).slice(0, 19))}
+                  className="input-refined !h-10 text-center font-sans tabular-nums text-[13px]"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[10px] font-bold text-slate-500 dark:text-slate-300 block">کد پیگیری / شماره مرجع (اختیاری)</label>
+                <input
+                  type="text"
+                  dir="ltr"
+                  placeholder="نیازی نیست — اختیاری"
+                  value={receiptRefCode}
+                  onChange={(e) => setReceiptRefCode(e.target.value)}
+                  className="input-refined !h-10 text-center font-sans tabular-nums text-[13px]"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[10px] font-bold text-slate-500 dark:text-slate-300 block">توضیحات یا متن پیامک بانکی (اختیاری)</label>
+                <textarea
+                  rows={2}
+                  value={receiptNote}
+                  onChange={(e) => setReceiptNote(e.target.value)}
+                  placeholder="مثلاً: واریز از بانک ملت، ساعت ۱۴:۳۵..."
+                  className="w-full p-3 rounded-2xl bg-slate-50 dark:bg-[#0e1420] border border-slate-200 dark:border-white/[0.08] font-sans text-[13px] text-slate-900 dark:text-white outline-none focus:border-blue-500 resize-none"
+                />
+              </div>
+
+              <input
+                ref={receiptFileInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  setUploadingReceiptSlip(true);
+                  try {
+                    const url = await uploadMediaFile(file, file.name || 'deal-receipt.webp');
+                    setReceiptSlipUrl(url);
+                    notify('تصویر فیش با موفقیت بارگذاری شد', 'success');
+                  } catch (err: any) {
+                    notify(err?.message || 'خطا در آپلود تصویر فیش', 'error');
+                  } finally {
+                    setUploadingReceiptSlip(false);
+                  }
+                }}
+              />
+              <button
+                type="button"
+                disabled={uploadingReceiptSlip}
+                onClick={() => receiptFileInputRef.current?.click()}
+                className="w-full h-10 rounded-xl border border-dashed border-slate-300 dark:border-white/20 text-[11px] font-black text-slate-700 dark:text-slate-200 flex items-center justify-center gap-2 hover:bg-slate-50 dark:hover:bg-white/5"
+              >
+                <ImageIcon size={15} />
+                {uploadingReceiptSlip
+                  ? 'در حال بارگذاری...'
+                  : receiptSlipUrl
+                  ? 'تصویر فیش بارگذاری شد (تغییر تصویر)'
+                  : 'آپلود تصویر فیش (اختیاری)'}
+              </button>
+
+              <button
+                type="button"
+                disabled={submittingReceipt}
+                onClick={async () => {
+                  const amt = Math.floor(Number(receiptAmountInput || employerPayable));
+                  if (!Number.isFinite(amt) || amt < 10000) {
+                    notify('مبلغ واریزی باید حداقل ۱۰,۰۰۰ تومان باشد', 'error');
+                    return;
+                  }
+                  setSubmittingReceipt(true);
+                  try {
+                    const res = await apiFetch<{ success: boolean; receipt?: any; deal?: Contract }>(
+                      `/api/deals/${encodeURIComponent(contract.contract_id)}/receipt`,
+                      {
+                        method: 'POST',
+                        body: JSON.stringify({
+                          amount: amt,
+                          transfer_time: receiptTransferTime.trim() || undefined,
+                          source_card: receiptSourceCard.trim() ? normalizeDigits(receiptSourceCard).replace(/[^0-9]/g, '') : undefined,
+                          ref_code: receiptRefCode.trim() || undefined,
+                          receipt_text: receiptNote.trim() || undefined,
+                          slip_image_url: receiptSlipUrl || undefined,
+                        }),
+                      }
+                    );
+                    if (res.success && res.deal) {
+                      setContract(res.deal);
+                      localStorage.setItem('selected_contract', JSON.stringify(res.deal));
+                      onDealUpdated?.(res.deal);
+                      setReceiptModalOpen(false);
+                      setReceiptSourceCard('');
+                      setReceiptRefCode('');
+                      setReceiptNote('');
+                      setReceiptSlipUrl('');
+                      notify('فیش پرداخت معامله ثبت و برای تایید ارسال شد', 'success');
+                    }
+                  } catch (err: any) {
+                    notify(err?.message || 'خطا در ثبت فیش پرداخت معامله', 'error');
+                  } finally {
+                    setSubmittingReceipt(false);
+                  }
+                }}
+                className="w-full h-12 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black active:scale-95 transition-all disabled:opacity-50"
+              >
+                {submittingReceipt ? 'در حال ثبت فیش...' : 'ثبت فیش و ارسال برای تایید'}
+              </button>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
     </motion.div>
   );
 }
@@ -5239,8 +5507,12 @@ function DealDetailView({
 
 function Sidebar({ isOpen, onClose, user, setView, onLogout, onOpenModal, onOpenQuickCall, onOpenTutorial }: any) {
   const menuItems: { icon: React.ReactNode; label: string; action: () => void; badge?: string; disabled?: boolean }[] = [
-    ...(user?.role === 'owner' || user?.role === 'admin'
-      ? [{ icon: <Shield />, label: 'پنل مدیریت و پشتیبانی', action: () => setView('admin') }]
+    ...(isStaffRole(user?.role)
+      ? [{
+          icon: <Shield />,
+          label: user?.role === 'support' ? 'پنل پشتیبان' : 'پنل مدیریت و پشتیبانی',
+          action: () => setView('admin'),
+        }]
       : []),
     { icon: <User />, label: 'پروفایل کاربری', action: () => setView('profile') },
     { icon: <CreditCard />, label: 'تراکنش‌های مالی', action: () => setView('wallet') },
@@ -6731,6 +7003,10 @@ function WalletView({ user, setUser, notify, platformLimits, initialAction, onCo
   const [amountInput, setAmountInput] = useState('');
   const [refInput, setRefInput] = useState('');
   const [receiptText, setReceiptText] = useState('');
+  const [transferTimeInput, setTransferTimeInput] = useState(() => {
+    const now = new Date();
+    return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  });
   const [sourceCardInput, setSourceCardInput] = useState('');
   const [saveCardOnWithdraw, setSaveCardOnWithdraw] = useState(true);
   const [slipImageUrl, setSlipImageUrl] = useState('');
@@ -7064,10 +7340,6 @@ function WalletView({ user, setUser, notify, platformLimits, initialAction, onCo
     let normalizedDest = refInput.trim();
     const cleanReceiptText = receiptText.trim();
     if (modalMode === 'deposit') {
-      if (cleanReceiptText.length < 3 && !slipImageUrl) {
-        notify('لطفاً متن فیش واریزی یا تصویر فیش را ثبت کنید', 'error');
-        return;
-      }
       if (sourceCardInput.trim() && sourceCardValidation && !sourceCardValidation.valid) {
         notify(sourceCardValidation.error || 'شماره کارت مبدأ معتبر نیست', 'error');
         return;
@@ -7100,6 +7372,7 @@ function WalletView({ user, setUser, notify, platformLimits, initialAction, onCo
           amount: amt,
           ref_code: modalMode === 'withdraw' ? normalizedDest : undefined,
           receipt_text: modalMode === 'deposit' && cleanReceiptText ? cleanReceiptText : undefined,
+          transfer_time: modalMode === 'deposit' && transferTimeInput.trim() ? transferTimeInput.trim() : undefined,
           card_id: matchedCard?.id,
           holder_name: matchedCard?.holder_name || user?.full_name || undefined,
           save_card: modalMode === 'withdraw' && isWithdrawDestNew && saveCardOnWithdraw,
@@ -7834,7 +8107,7 @@ function WalletView({ user, setUser, notify, platformLimits, initialAction, onCo
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-300 mt-1">
                   {modalMode === 'deposit'
-                    ? 'ابتدا مبلغ را به کارت مقصد واریز کرده و سپس کد پیگیری و تصویر فیش را ثبت کنید'
+                    ? 'شماره مرجع اجباری نیست؛ مبلغ و ساعت واریز را وارد کنید تا تایید شود'
                     : `حداکثر قابل برداشت: ${availableBalance.toLocaleString()} تومان`}
                 </p>
               </div>
@@ -7972,17 +8245,32 @@ function WalletView({ user, setUser, notify, platformLimits, initialAction, onCo
                   />
                 )}
                 {modalMode === 'deposit' && (
-                  <div className="space-y-1.5">
-                    <span className="text-[10px] font-bold text-slate-500 dark:text-slate-300 block px-1">
-                      فیش متنی واریزی (در صورت نبود تصویر الزامی است — بدون نیاز به کد ارجاع):
-                    </span>
-                    <textarea
-                      rows={3}
-                      value={receiptText}
-                      onChange={(e) => setReceiptText(e.target.value)}
-                      placeholder="متن پیامک بانکی یا شرح واریز (مثلاً: انتقال ۵۰۰ هزار تومان از کارت ملت به نام...)"
-                      className="w-full p-3 rounded-2xl bg-slate-50 dark:bg-[#0e1420] border border-slate-200 dark:border-white/[0.08] font-sans text-[13px] font-medium text-slate-900 dark:text-white outline-none focus:border-blue-500 resize-none leading-relaxed"
-                    />
+                  <div className="space-y-2.5">
+                    <div className="space-y-1">
+                      <span className="text-[10px] font-black text-slate-600 dark:text-slate-300 block px-1">
+                        ساعت واریز (برای تطبیق سریع — بدون نیاز به کد پیگیری):
+                      </span>
+                      <input
+                        type="text"
+                        dir="ltr"
+                        placeholder="مثلاً 14:35"
+                        value={transferTimeInput}
+                        onChange={(e) => setTransferTimeInput(e.target.value)}
+                        className="input-refined text-center font-sans tabular-nums text-[13px]"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <span className="text-[10px] font-bold text-slate-500 dark:text-slate-300 block px-1">
+                        توضیحات یا متن پیامک بانکی (اختیاری):
+                      </span>
+                      <textarea
+                        rows={2}
+                        value={receiptText}
+                        onChange={(e) => setReceiptText(e.target.value)}
+                        placeholder="مثلاً: انتقال از کارت ملت، ساعت ۱۴:۳۵ (شماره مرجع اختیاری است)"
+                        className="w-full p-3 rounded-2xl bg-slate-50 dark:bg-[#0e1420] border border-slate-200 dark:border-white/[0.08] font-sans text-[13px] font-medium text-slate-900 dark:text-white outline-none focus:border-blue-500 resize-none leading-relaxed"
+                      />
+                    </div>
                   </div>
                 )}
                 {modalMode === 'withdraw' && payoutCheck && (
@@ -8414,7 +8702,13 @@ function ProfileView({ user, setUser, contracts, setView, onLogout, onOpenModal,
           )}
         </div>
         <span className="text-[10px] font-black text-blue-600 dark:text-slate-400 uppercase tracking-widest">
-          {user?.role === 'owner' ? 'Platform Owner' : user?.role === 'admin' ? 'Platform Admin' : 'Verified Member'}
+          {user?.role === 'owner'
+            ? 'Platform Owner'
+            : user?.role === 'admin'
+            ? 'Platform Admin'
+            : user?.role === 'support'
+            ? 'Support Agent'
+            : 'Verified Member'}
         </span>
       </div>
 
@@ -10374,24 +10668,37 @@ function AdminPanelView({
   onLimitsUpdated: (limits: PlatformLimits) => void;
 }) {
   const isOwner = user?.role === 'owner';
+  const isSupportRole = user?.role === 'support';
+  const canManageReceipts = hasAdminPermission(user, 'manage_receipts') || hasAdminPermission(user, 'manage_finance');
   const canManageUsers = hasAdminPermission(user, 'manage_users');
   const canManageKyc = hasAdminPermission(user, 'manage_kyc');
   const canManageSupport = hasAdminPermission(user, 'manage_support');
   const canManageFinance = hasAdminPermission(user, 'manage_finance');
   const canManageDisputes = hasAdminPermission(user, 'manage_disputes');
 
-  const firstPermittedTab = (): 'manage_users' | 'kyc' | 'support' | 'finance' | 'deals' | 'users' | 'readiness' => {
-    if (canManageUsers) return 'manage_users';
-    if (canManageKyc) return 'kyc';
+  type AdminTabKey = 'receipts' | 'manage_users' | 'kyc' | 'support' | 'finance' | 'deals' | 'users' | 'readiness';
+  const firstPermittedTab = (): AdminTabKey => {
+    if (canManageReceipts) return 'receipts';
     if (canManageSupport) return 'support';
+    if (canManageKyc) return 'kyc';
     if (canManageFinance) return 'finance';
+    if (canManageUsers) return 'manage_users';
     if (canManageDisputes) return 'deals';
-    return isOwner ? 'users' : 'manage_users';
+    return isOwner ? 'users' : 'receipts';
   };
 
-  const [activeTab, setActiveTab] = useState<'manage_users' | 'kyc' | 'support' | 'finance' | 'deals' | 'users' | 'readiness'>(
-    firstPermittedTab
-  );
+  const [activeTab, setActiveTab] = useState<AdminTabKey>(firstPermittedTab);
+  const [unifiedReceipts, setUnifiedReceipts] = useState<any[]>([]);
+  const [receiptFilter, setReceiptFilter] = useState<'pending' | 'approved' | 'rejected' | 'all'>('pending');
+  const [receiptRejectReasonMap, setReceiptRejectReasonMap] = useState<Record<string, string>>({});
+  const [pendingReceiptConfirm, setPendingReceiptConfirm] = useState<{ receipt: any; decision: 'approved' | 'rejected' } | null>(null);
+  const [newStaffMode, setNewStaffMode] = useState<'create' | 'promote'>('create');
+  const [newStaffName, setNewStaffName] = useState('');
+  const [newStaffPhone, setNewStaffPhone] = useState('');
+  const [newStaffRole, setNewStaffRole] = useState<'support' | 'admin'>('support');
+  const [newStaffPerms, setNewStaffPerms] = useState<AdminPermissions>({ ...DEFAULT_SUPPORT_PERMISSIONS });
+  const [promoteUserId, setPromoteUserId] = useState('');
+  const [promoteBusy, setPromoteBusy] = useState(false);
   const [supportInquiries, setSupportInquiries] = useState<any[]>([]);
   const [manualSlips, setManualSlips] = useState<any[]>([]);
   const [financeFilter, setFinanceFilter] = useState<'pending' | 'approved' | 'rejected' | 'all'>('pending');
@@ -10495,7 +10802,8 @@ function AdminPanelView({
   const dbStatus = localPersistence || persistenceStatus;
 
   useEffect(() => {
-    const allowedMap: Record<typeof activeTab, boolean> = {
+    const allowedMap: Record<AdminTabKey, boolean> = {
+      receipts: canManageReceipts,
       manage_users: canManageUsers,
       kyc: canManageKyc,
       support: canManageSupport,
@@ -10507,7 +10815,7 @@ function AdminPanelView({
     if (!allowedMap[activeTab]) {
       setActiveTab(firstPermittedTab());
     }
-  }, [activeTab, isOwner, canManageUsers, canManageKyc, canManageSupport, canManageFinance, canManageDisputes]);
+  }, [activeTab, isOwner, canManageReceipts, canManageUsers, canManageKyc, canManageSupport, canManageFinance, canManageDisputes]);
 
   useEffect(() => {
     if (persistenceStatus) setLocalPersistence(persistenceStatus);
@@ -10606,7 +10914,10 @@ function AdminPanelView({
   useEffect(() => {
     let cancelled = false;
     const loadAdminFeeds = async () => {
-      const [supRes, finRes, dealsRes, usersRes, feeRes, finReportRes, limRes] = await Promise.allSettled([
+      const [rcptRes, supRes, finRes, dealsRes, usersRes, feeRes, finReportRes, limRes] = await Promise.allSettled([
+        canManageReceipts
+          ? apiFetch<{ success: boolean; receipts?: any[] }>('/api/admin/pending-receipts')
+          : Promise.resolve(null),
         canManageSupport
           ? apiFetch<{ success: boolean; tickets?: any[] }>('/api/support/tickets?scope=admin')
           : Promise.resolve(null),
@@ -10628,6 +10939,9 @@ function AdminPanelView({
         apiFetch<{ success: boolean; persistence?: any }>('/api/limits/effective'),
       ]);
       if (cancelled) return;
+      if (rcptRes.status === 'fulfilled' && rcptRes.value?.success && Array.isArray(rcptRes.value.receipts)) {
+        setUnifiedReceipts(rcptRes.value.receipts);
+      }
       if (supRes.status === 'fulfilled' && supRes.value?.success && Array.isArray(supRes.value.tickets)) {
         setSupportInquiries(supRes.value.tickets);
       }
@@ -10657,6 +10971,15 @@ function AdminPanelView({
     if (isOwner) {
       fetchReadinessData();
     }
+
+    const offReceipt = realtimeClient.on('receipt:updated', (payload: any) => {
+      if (!payload?.receipt) return;
+      const r = payload.receipt;
+      setUnifiedReceipts((prev) => {
+        const exists = prev.some((x) => x.id === r.id);
+        return exists ? prev.map((x) => (x.id === r.id ? { ...x, ...r } : x)) : [r, ...prev];
+      });
+    });
 
     const offTicket = realtimeClient.on('ticket:updated', (payload: any) => {
       if (!payload?.ticket) return;
@@ -10696,16 +11019,17 @@ function AdminPanelView({
 
     return () => {
       cancelled = true;
+      offReceipt();
       offTicket();
       offWallet();
       offKyc();
       offDeal();
     };
-  }, [isOwner, canManageUsers, canManageKyc, canManageSupport, canManageFinance, canManageDisputes]);
+  }, [isOwner, canManageReceipts, canManageUsers, canManageKyc, canManageSupport, canManageFinance, canManageDisputes]);
 
   const handleToggleAdminPermission = async (targetUser: any, permKey: AdminPermissionKey, value: boolean) => {
     const tid = String(targetUser.id);
-    const currentPerms = normalizeAdminPermissions(targetUser.permissions);
+    const currentPerms = normalizeAdminPermissions(targetUser.permissions, targetUser.role);
     const nextPerms: AdminPermissions = { ...currentPerms, [permKey]: value };
     setRbacSavingId(`${tid}:${permKey}`);
     try {
@@ -10713,17 +11037,141 @@ function AdminPanelView({
         `/api/admin/users/${encodeURIComponent(tid)}/permissions`,
         {
           method: 'PATCH',
-          body: JSON.stringify({ permissions: nextPerms }),
+          body: JSON.stringify({ role: targetUser.role, permissions: nextPerms }),
         }
       );
       if (res.success && res.user) {
         setAllAdminUsers((prev) => prev.map((u) => (String(u.id) === tid ? res.user : u)));
-        notify(`دسترسی ادمین «${targetUser.full_name || tid}» در دیتابیس ذخیره شد`, 'success');
+        notify(`دسترسی «${targetUser.full_name || tid}» ذخیره شد`, 'success');
       }
     } catch (err: any) {
-      notify(err?.message || 'خطا در به‌روزرسانی دسترسی ادمین', 'error');
+      notify(err?.message || 'خطا در به‌روزرسانی دسترسی', 'error');
     } finally {
       setRbacSavingId(null);
+    }
+  };
+
+  const handleChangeStaffRole = async (targetUser: any, nextRole: 'support' | 'admin' | 'user') => {
+    const tid = String(targetUser.id);
+    setRbacSavingId(`${tid}:role`);
+    try {
+      const res = await apiFetch<{ success: boolean; user?: any }>(
+        `/api/admin/users/${encodeURIComponent(tid)}/permissions`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            role: nextRole,
+            permissions: nextRole === 'support' ? DEFAULT_SUPPORT_PERMISSIONS : nextRole === 'admin' ? DEFAULT_ADMIN_PERMISSIONS : {},
+          }),
+        }
+      );
+      if (res.success && res.user) {
+        setAllAdminUsers((prev) => prev.map((u) => (String(u.id) === tid ? res.user : u)));
+        notify(
+          nextRole === 'support'
+            ? 'نقش به «پشتیبان» تغییر یافت'
+            : nextRole === 'admin'
+            ? 'نقش به «ادمین» تغییر یافت'
+            : 'دسترسی مدیریتی لغو شد',
+          'success'
+        );
+      }
+    } catch (err: any) {
+      notify(err?.message || 'خطا در تغییر نقش', 'error');
+    } finally {
+      setRbacSavingId(null);
+    }
+  };
+
+  const handleCreateOrPromoteStaff = async () => {
+    setPromoteBusy(true);
+    try {
+      if (newStaffMode === 'create') {
+        if (!newStaffName.trim() || !newStaffPhone.trim()) {
+          notify('نام کامل و شماره همراه پشتیبان الزامی است', 'error');
+          return;
+        }
+        const res = await apiFetch<{ success: boolean; user?: any }>('/api/admin/users', {
+          method: 'POST',
+          body: JSON.stringify({
+            full_name: newStaffName.trim(),
+            phone_number: newStaffPhone.trim(),
+            role: newStaffRole,
+            permissions: newStaffPerms,
+            kyc_status: 'verified',
+          }),
+        });
+        if (res.success && res.user) {
+          setAllAdminUsers((prev) => [res.user, ...prev]);
+          setNewStaffName('');
+          setNewStaffPhone('');
+          setNewStaffPerms({ ...DEFAULT_SUPPORT_PERMISSIONS });
+          notify(`${newStaffRole === 'support' ? 'پشتیبان' : 'ادمین'} جدید با موفقیت اضافه شد`, 'success');
+        }
+      } else {
+        if (!promoteUserId) {
+          notify('لطفاً یک کاربر را انتخاب کنید', 'error');
+          return;
+        }
+        const res = await apiFetch<{ success: boolean; user?: any }>(
+          `/api/admin/users/${encodeURIComponent(promoteUserId)}/permissions`,
+          {
+            method: 'PATCH',
+            body: JSON.stringify({
+              role: newStaffRole,
+              permissions: newStaffPerms,
+            }),
+          }
+        );
+        if (res.success && res.user) {
+          setAllAdminUsers((prev) => prev.map((u) => (String(u.id) === promoteUserId ? res.user : u)));
+          setPromoteUserId('');
+          notify(`کاربر به ${newStaffRole === 'support' ? 'پشتیبان' : 'ادمین'} ارتقا یافت`, 'success');
+        }
+      }
+    } catch (err: any) {
+      notify(err?.message || 'خطا در افزودن پشتیبان', 'error');
+    } finally {
+      setPromoteBusy(false);
+    }
+  };
+
+  const handleUnifiedReceiptDecision = async (receipt: any, decision: 'approved' | 'rejected') => {
+    const id = String(receipt.id);
+    const reason = (receiptRejectReasonMap[id] || '').trim();
+    setBusyId(id);
+    try {
+      const endpoint =
+        receipt.source_table === 'wallet_requests'
+          ? `/api/admin/wallet-requests/${encodeURIComponent(id)}/decide`
+          : `/api/admin/pending-receipts/${encodeURIComponent(id)}/decide`;
+      const res = await apiFetch<{ success: boolean; receipt?: any; request?: any; deal?: Contract }>(endpoint, {
+        method: 'POST',
+        body: JSON.stringify({ decision, ...(decision === 'rejected' && reason ? { reason } : {}) }),
+      });
+      const updated = res.receipt || res.request;
+      if (res.success && updated) {
+        setUnifiedReceipts((prev) => prev.map((x) => (String(x.id) === id ? { ...x, ...updated } : x)));
+        if (receipt.source_table === 'wallet_requests') {
+          setManualSlips((prev) => prev.map((x) => (String(x.id) === id ? updated : x)));
+        }
+        if (res.deal) {
+          setAllDeals((prev) => prev.map((d) => (d.contract_id === res.deal?.contract_id ? res.deal! : d)));
+        }
+        setReceiptRejectReasonMap((prev) => ({ ...prev, [id]: '' }));
+        notify(
+          decision === 'approved'
+            ? receipt.type === 'contract'
+              ? 'فیش معامله تایید، موجودی قفل و قرارداد فعال شد'
+              : 'فیش تایید و کیف پول کاربر شارژ شد'
+            : 'فیش واریزی رد شد و به کاربر اطلاع داده شد',
+          decision === 'approved' ? 'success' : 'info'
+        );
+      }
+    } catch (err: any) {
+      notify(err?.message || 'خطا در بررسی فیش', 'error');
+    } finally {
+      setBusyId(null);
     }
   };
 
@@ -10882,8 +11330,12 @@ function AdminPanelView({
             <ChevronRight size={20} />
           </button>
           <div>
-            <h2 className="text-lg font-black text-slate-900 dark:text-white">پنل مدیریت و پشتیبانی</h2>
-            <p className="text-[10px] text-blue-600 dark:text-slate-300 uppercase tracking-widest font-bold">{isOwner ? 'مالک کل (Owner)' : 'ادمین سیستم (Admin)'}</p>
+            <h2 className="text-lg font-black text-slate-900 dark:text-white">
+              {isSupportRole ? 'پنل پشتیبان' : 'پنل مدیریت و پشتیبانی'}
+            </h2>
+            <p className="text-[10px] text-blue-600 dark:text-slate-300 uppercase tracking-widest font-bold">
+              {isOwner ? 'مالک کل (Owner)' : isSupportRole ? 'پشتیبان سیستم (Support)' : 'ادمین سیستم (Admin)'}
+            </p>
           </div>
         </div>
       </div>
@@ -10975,7 +11427,23 @@ function AdminPanelView({
         </div>
       )}
 
-      <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-2.5">
+      <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-8 gap-2.5">
+        {canManageReceipts && (
+          <button
+            onClick={() => setActiveTab('receipts')}
+            className={`p-4 rounded-2xl border text-right transition-all flex items-center gap-3 ${
+              activeTab === 'receipts' ? 'bg-emerald-600 text-white border-white/15 shadow-lg dark:shadow-[0_8px_24px_-8px_rgba(0,0,0,0.45)]' : 'card-refined text-slate-900 dark:text-slate-200'
+            }`}
+          >
+            <CheckCircle2 size={20} />
+            <div>
+              <span className="text-xs font-black block">تایید فیش‌ها</span>
+              <span className="text-[9px] opacity-80">
+                {unifiedReceipts.filter((r) => r.status === 'pending').length} در انتظار
+              </span>
+            </div>
+          </button>
+        )}
         {canManageUsers && (
           <button
             onClick={() => setActiveTab('manage_users')}
@@ -11055,8 +11523,8 @@ function AdminPanelView({
           >
             <Shield size={20} />
             <div>
-              <span className="text-xs font-black block">دسترسی ادمین‌ها</span>
-              <span className="text-[9px] opacity-80">کنترل RBAC مالک</span>
+              <span className="text-xs font-black block">پشتیبان‌ها و دسترسی‌ها</span>
+              <span className="text-[9px] opacity-80">افزودن پشتیبان / RBAC</span>
             </div>
           </button>
         )}
@@ -11082,6 +11550,190 @@ function AdminPanelView({
           </button>
         )}
       </div>
+
+      {activeTab === 'receipts' && canManageReceipts && (() => {
+        const filteredReceipts = unifiedReceipts.filter((r) => receiptFilter === 'all' || r.status === receiptFilter);
+        const pendingCount = unifiedReceipts.filter((r) => r.status === 'pending').length;
+        return (
+          <div className="space-y-4">
+            <div className="card-refined p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
+                  <CheckCircle2 size={17} className="text-emerald-500" />
+                  بررسی و تایید یکپارچه فیش‌های واریزی (ربات و سایت)
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  تایید فیش‌ها بر اساس مبلغ و ساعت واریز انجام می‌شود؛ شماره مرجع اختیاری است.
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {([
+                  { id: 'pending', label: `در انتظار (${pendingCount})` },
+                  { id: 'approved', label: 'تاییدشده' },
+                  { id: 'rejected', label: 'ردشده' },
+                  { id: 'all', label: 'همه' },
+                ] as const).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setReceiptFilter(tab.id)}
+                    className={`px-3 py-1.5 rounded-xl text-[11px] font-black border transition-all ${
+                      receiptFilter === tab.id
+                        ? 'bg-emerald-600 text-white border-emerald-500'
+                        : 'bg-slate-50 dark:bg-[#0e1420] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-white/[0.08]'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {filteredReceipts.length === 0 ? (
+              <div className="card-refined p-10 text-center text-xs font-bold text-slate-500">
+                فیشی در این وضعیت وجود ندارد.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {filteredReceipts.map((r) => {
+                  const isPending = r.status === 'pending';
+                  const typeLabel =
+                    r.type === 'contract'
+                      ? 'پرداخت معامله'
+                      : r.type === 'milestone'
+                      ? 'مرحله قرارداد'
+                      : r.type === 'extra_edit'
+                      ? 'اصلاح اضافه'
+                      : 'شارژ کیف پول';
+                  const sourceLabel = r.source === 'bot' ? 'ربات تلگرام' : 'وب‌سایت';
+                  return (
+                    <div
+                      key={`${r.source_table}:${r.id}`}
+                      className={`card-refined p-4 space-y-3 ${isPending ? 'border-amber-500/35' : ''}`}
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-base font-black text-emerald-600 dark:text-emerald-400 tabular-nums">
+                              {Number(r.amount || 0).toLocaleString()} تومان
+                            </span>
+                            <span className="px-2 py-0.5 rounded-md bg-blue-500/15 text-blue-600 dark:text-blue-300 text-[10px] font-black">
+                              {typeLabel}
+                            </span>
+                            <span className={`px-2 py-0.5 rounded-md text-[10px] font-black ${
+                              r.source === 'bot'
+                                ? 'bg-sky-500/15 text-sky-600 dark:text-sky-300'
+                                : 'bg-slate-500/15 text-slate-600 dark:text-slate-300'
+                            }`}>
+                              {sourceLabel}
+                            </span>
+                            <span className={`px-2 py-0.5 rounded-md text-[10px] font-black ${
+                              r.status === 'pending'
+                                ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
+                                : r.status === 'approved'
+                                ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                                : 'bg-rose-500/15 text-rose-600 dark:text-rose-300'
+                            }`}>
+                              {r.status === 'pending' ? 'در انتظار بررسی' : r.status === 'approved' ? 'تاییدشده' : 'ردشده'}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                            <span className="text-amber-600 dark:text-amber-300 flex items-center gap-1">
+                              <Clock size={12} />
+                              ساعت واریز: {r.transfer_time || formatDateTimeFa(r.created_at)}
+                            </span>
+                            <span>کاربر: {r.user_name || r.user_id}</span>
+                            {r.phone && <span dir="ltr" className="font-mono">{r.phone}</span>}
+                            {r.contract_id && (
+                              <span className="text-blue-600 dark:text-blue-400">
+                                قرارداد: {r.contract_title ? `${r.contract_title} (${r.contract_id})` : r.contract_id}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-slate-500 dark:text-slate-400">
+                            {r.source_card && <span dir="ltr" className="font-mono">کارت مبدأ: {r.source_card}</span>}
+                            {r.ref_code && <span dir="ltr" className="font-mono">مرجع: {r.ref_code}</span>}
+                            <span>ثبت: {formatDateTimeFa(r.created_at)}</span>
+                            {r.decided_by_name && <span>بررسی توسط: {r.decided_by_name}</span>}
+                          </div>
+                        </div>
+
+                        {r.slip_image_url && (
+                          <button
+                            type="button"
+                            onClick={() => setPreviewSlipUrl(r.slip_image_url)}
+                            className="w-20 h-20 rounded-xl overflow-hidden border border-slate-200 dark:border-white/10 shrink-0 bg-slate-100 dark:bg-white/5"
+                          >
+                            <img src={r.slip_image_url} alt="تصویر فیش" className="w-full h-full object-cover" />
+                          </button>
+                        )}
+                      </div>
+
+                      {(r.receipt_text || r.description) && (
+                        <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#0e1420] text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                          {r.receipt_text || r.description}
+                        </div>
+                      )}
+                      {r.reject_reason && (
+                        <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/25 text-[11px] font-bold text-rose-600 dark:text-rose-300">
+                          دلیل رد: {r.reject_reason}
+                        </div>
+                      )}
+
+                      {isPending && (
+                        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-1">
+                          <input
+                            type="text"
+                            placeholder="دلیل رد (اختیاری)..."
+                            value={receiptRejectReasonMap[r.id] || ''}
+                            onChange={(e) => setReceiptRejectReasonMap((prev) => ({ ...prev, [r.id]: e.target.value }))}
+                            className="input-refined flex-1 !h-10 text-[12px]"
+                          />
+                          <button
+                            type="button"
+                            disabled={busyId === r.id}
+                            onClick={() => setPendingReceiptConfirm({ receipt: r, decision: 'approved' })}
+                            className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black disabled:opacity-50"
+                          >
+                            تایید فیش
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyId === r.id}
+                            onClick={() => setPendingReceiptConfirm({ receipt: r, decision: 'rejected' })}
+                            className="h-10 px-4 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-600 dark:text-rose-300 border border-rose-500/30 text-xs font-black disabled:opacity-50"
+                          >
+                            رد فیش
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            <ConfirmDialog
+              open={Boolean(pendingReceiptConfirm)}
+              title={pendingReceiptConfirm?.decision === 'approved' ? 'تایید نهایی فیش واریزی' : 'رد فیش واریزی'}
+              description={
+                pendingReceiptConfirm?.decision === 'approved'
+                  ? `آیا از تایید فیش مبلغ ${Number(pendingReceiptConfirm?.receipt?.amount || 0).toLocaleString()} تومان اطمینان دارید؟`
+                  : `آیا از رد فیش مبلغ ${Number(pendingReceiptConfirm?.receipt?.amount || 0).toLocaleString()} تومان اطمینان دارید؟`
+              }
+              confirmLabel={pendingReceiptConfirm?.decision === 'approved' ? 'بله، تایید و اعمال موجودی' : 'بله، رد فیش'}
+              tone={pendingReceiptConfirm?.decision === 'approved' ? 'primary' : 'danger'}
+              onCancel={() => setPendingReceiptConfirm(null)}
+              onConfirm={async () => {
+                if (!pendingReceiptConfirm) return;
+                const snap = pendingReceiptConfirm;
+                setPendingReceiptConfirm(null);
+                await handleUnifiedReceiptDecision(snap.receipt, snap.decision);
+              }}
+            />
+          </div>
+        );
+      })()}
 
       {activeTab === 'manage_users' && canManageUsers && (
         <AdminUserManager
@@ -11609,50 +12261,178 @@ function AdminPanelView({
       )}
 
       {activeTab === 'users' && isOwner && (() => {
-        const adminStaff = allAdminUsers.filter((u) => u.role === 'admin');
+        const staffMembers = allAdminUsers.filter((u) => u.role === 'support' || u.role === 'admin');
+        const regularUsers = allAdminUsers.filter((u) => !isStaffRole(u.role));
         return (
           <div className="space-y-4">
+            {/* Add / Promote Support Staff Form */}
+            <div className="card-refined p-5 space-y-4 border-emerald-500/25">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
+                    <UserPlus size={17} className="text-emerald-500" />
+                    افزودن پشتیبان یا ادمین جدید
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    می‌توانید حساب پشتیبان جدید بسازید یا یکی از کاربران فعلی را ارتقا دهید و دسترسی دلخواه بدهید.
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setNewStaffMode('create')}
+                    className={`px-3 py-1.5 rounded-xl text-[11px] font-black border ${
+                      newStaffMode === 'create'
+                        ? 'bg-emerald-600 text-white border-emerald-500'
+                        : 'bg-slate-50 dark:bg-[#0e1420] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-white/[0.08]'
+                    }`}
+                  >
+                    ساخت حساب جدید
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setNewStaffMode('promote')}
+                    className={`px-3 py-1.5 rounded-xl text-[11px] font-black border ${
+                      newStaffMode === 'promote'
+                        ? 'bg-emerald-600 text-white border-emerald-500'
+                        : 'bg-slate-50 dark:bg-[#0e1420] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-white/[0.08]'
+                    }`}
+                  >
+                    ارتقای کاربر فعلی
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                {newStaffMode === 'create' ? (
+                  <>
+                    <input
+                      type="text"
+                      placeholder="نام کامل پشتیبان"
+                      value={newStaffName}
+                      onChange={(e) => setNewStaffName(e.target.value)}
+                      className="input-refined !h-11 text-[13px]"
+                    />
+                    <input
+                      type="text"
+                      dir="ltr"
+                      placeholder="شماره همراه (0912...)"
+                      value={newStaffPhone}
+                      onChange={(e) => setNewStaffPhone(e.target.value)}
+                      className="input-refined !h-11 text-[13px] font-sans tabular-nums"
+                    />
+                  </>
+                ) : (
+                  <select
+                    value={promoteUserId}
+                    onChange={(e) => setPromoteUserId(e.target.value)}
+                    className="input-refined !h-11 text-[13px] md:col-span-2 px-3"
+                  >
+                    <option value="">انتخاب کاربر برای ارتقا...</option>
+                    {regularUsers.map((u) => (
+                      <option key={u.id} value={u.id}>
+                        {u.full_name || 'کاربر'} — {u.phone_number || u.id}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <select
+                  value={newStaffRole}
+                  onChange={(e) => {
+                    const r = e.target.value === 'admin' ? 'admin' : 'support';
+                    setNewStaffRole(r);
+                    setNewStaffPerms(r === 'support' ? { ...DEFAULT_SUPPORT_PERMISSIONS } : { ...DEFAULT_ADMIN_PERMISSIONS });
+                  }}
+                  className="input-refined !h-11 text-[13px] px-3"
+                >
+                  <option value="support">نقش: پشتیبان (Support)</option>
+                  <option value="admin">نقش: ادمین (Admin)</option>
+                </select>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                {ADMIN_PERMISSION_META.map((meta) => (
+                  <label
+                    key={meta.key}
+                    className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#18202e] border border-slate-200/70 dark:border-white/[0.06] flex items-center justify-between gap-2 cursor-pointer"
+                  >
+                    <span className="text-[11px] font-bold text-slate-800 dark:text-slate-100">{meta.label}</span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(newStaffPerms[meta.key])}
+                      onChange={(e) => setNewStaffPerms((prev) => ({ ...prev, [meta.key]: e.target.checked }))}
+                      className="w-4 h-4 accent-emerald-600 shrink-0"
+                    />
+                  </label>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                disabled={promoteBusy}
+                onClick={handleCreateOrPromoteStaff}
+                className="h-11 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black active:scale-95 transition-all disabled:opacity-50"
+              >
+                {promoteBusy
+                  ? 'در حال ثبت...'
+                  : newStaffMode === 'create'
+                  ? `افزودن ${newStaffRole === 'support' ? 'پشتیبان' : 'ادمین'} جدید`
+                  : `ارتقا به ${newStaffRole === 'support' ? 'پشتیبان' : 'ادمین'}`}
+              </button>
+            </div>
+
             <div className="card-refined p-5 space-y-2">
               <h3 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
                 <Shield size={17} className="text-blue-500" />
-                تعیین سطوح دسترسی اختصاصی هر ادمین (RBAC واقعی)
+                مدیریت دسترسی پشتیبان‌ها و ادمین‌ها ({staffMembers.length})
               </h3>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                تغییرات مستقیماً در دیتابیس ذخیره شده و بلافاصله روی APIهای سرور و تب‌های پنل هر ادمین اعمال می‌شود. دسترسی مالک کل همیشه کامل است.
+                تغییرات مستقیماً در دیتابیس ذخیره شده و بلافاصله روی APIهای سرور و تب‌های پنل هر پشتیبان یا ادمین اعمال می‌شود. دسترسی مالک کل همیشه کامل است.
               </p>
             </div>
 
-            {adminStaff.length === 0 ? (
-              <div className="card-refined p-8 text-center space-y-3">
-                <p className="text-xs font-bold text-slate-500">
-                  در حال حاضر هیچ حسابی با نقش «ادمین» تعریف نشده است.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('manage_users')}
-                  className="h-10 px-4 rounded-xl bg-blue-600 text-white text-xs font-black"
-                >
-                  ارتقای کاربر به ادمین در بخش کاربران
-                </button>
+            {staffMembers.length === 0 ? (
+              <div className="card-refined p-8 text-center text-xs font-bold text-slate-500">
+                هنوز هیچ پشتیبان یا ادمینی اضافه نشده است. از فرم بالا پشتیبان جدید اضافه کنید.
               </div>
             ) : (
               <div className="space-y-3">
-                {adminStaff.map((adm) => {
-                  const perms = normalizeAdminPermissions(adm.permissions);
+                {staffMembers.map((adm) => {
+                  const perms = normalizeAdminPermissions(adm.permissions, adm.role);
                   return (
                     <div key={adm.id} className="card-refined p-5 space-y-4">
                       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 dark:border-white/10 pb-3">
                         <div>
-                          <h4 className="text-sm font-black text-slate-900 dark:text-white">
-                            {adm.full_name || 'ادمین بدون نام'}
-                          </h4>
+                          <div className="flex items-center gap-2">
+                            <h4 className="text-sm font-black text-slate-900 dark:text-white">
+                              {adm.full_name || 'پشتیبان بدون نام'}
+                            </h4>
+                            <span
+                              className={`px-2 py-0.5 rounded-lg text-[10px] font-black ${
+                                adm.role === 'support'
+                                  ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                                  : 'bg-blue-500/15 text-blue-600 dark:text-blue-300'
+                              }`}
+                            >
+                              {adm.role === 'support' ? 'پشتیبان' : 'ادمین'}
+                            </span>
+                          </div>
                           <span className="text-[11px] font-mono text-slate-400">
                             ID: {adm.id} {adm.phone_number ? `• ${adm.phone_number}` : ''}
                           </span>
                         </div>
-                        <span className="px-2.5 py-1 rounded-lg bg-blue-500/15 text-blue-600 dark:text-blue-300 text-[10px] font-black">
-                          ادمین سیستم
-                        </span>
+                        <div className="flex items-center gap-2">
+                          <select
+                            value={adm.role}
+                            disabled={rbacSavingId === `${adm.id}:role`}
+                            onChange={(e) => handleChangeStaffRole(adm, e.target.value as 'support' | 'admin' | 'user')}
+                            className="h-9 px-3 rounded-xl bg-slate-100 dark:bg-[#18202e] border border-slate-200 dark:border-white/10 text-[11px] font-black text-slate-800 dark:text-white"
+                          >
+                            <option value="support">پشتیبان</option>
+                            <option value="admin">ادمین</option>
+                            <option value="user">لغو دسترسی (کاربر عادی)</option>
+                          </select>
+                        </div>
                       </div>
 
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">

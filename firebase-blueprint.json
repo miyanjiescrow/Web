@@ -12,7 +12,7 @@
         "avatar_url": { "type": "string", "maxLength": 2048 },
         "saved_cards": { "type": "array" },
         "sessions_revoked_before": { "type": "number" },
-        "role": { "type": "string", "enum": ["user", "admin", "owner"] },
+        "role": { "type": "string", "enum": ["user", "support", "admin", "owner"] },
         "permissions": { "type": "object" },
         "kyc_status": { "type": "string", "enum": ["pending", "verified", "rejected"] },
         "wallet_balance": { "type": "number" },
@@ -296,11 +296,47 @@
         "source_card": { "type": "string", "maxLength": 32 },
         "source_bank_name": { "type": "string", "maxLength": 64 },
         "slip_image_url": { "type": "string", "maxLength": 2048 },
+        "transfer_time": { "type": "string", "maxLength": 80 },
         "status": { "type": "string", "enum": ["pending", "approved", "rejected", "cancelled"] },
         "decided_by": { "type": "string" },
+        "reject_reason": { "type": "string", "maxLength": 300 },
         "created_at": { "type": "string" }
       },
-      "required": ["id", "user_id", "type", "amount", "ref_code", "status", "created_at"]
+      "required": ["id", "user_id", "type", "amount", "status", "created_at"]
+    },
+    "pending_receipt": {
+      "title": "Pending Receipt",
+      "description": "Unified card-to-card deposit receipt for wallet top-ups and deal payments (ref_code optional; verified by amount and transfer_time)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "user_id": { "type": "string" },
+        "user_name": { "type": "string" },
+        "phone": { "type": "string" },
+        "type": { "type": "string", "enum": ["wallet", "contract", "milestone", "extra_edit"] },
+        "related_id": { "type": "string" },
+        "contract_id": { "type": "string" },
+        "contract_title": { "type": "string" },
+        "amount": { "type": "number" },
+        "transfer_time": { "type": "string", "maxLength": 80 },
+        "ref_code": { "type": "string", "maxLength": 120 },
+        "receipt_text": { "type": "string", "maxLength": 1000 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "source_card": { "type": "string", "maxLength": 32 },
+        "source_bank_name": { "type": "string", "maxLength": 64 },
+        "slip_image_url": { "type": "string", "maxLength": 2048 },
+        "file_id": { "type": "string", "maxLength": 2048 },
+        "source": { "type": "string", "enum": ["bot", "web"] },
+        "wallet_request_id": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "decided_by": { "type": "string" },
+        "decided_by_name": { "type": "string" },
+        "decided_at": { "type": "string" },
+        "reject_reason": { "type": "string", "maxLength": 300 },
+        "created_at": { "type": "string" },
+        "updated_at": { "type": "string" }
+      },
+      "required": ["id", "user_id", "type", "amount", "status", "created_at"]
     },
     "support_ticket": {
       "title": "Support Ticket",
@@ -550,6 +586,10 @@
     "/wallet_requests/{reqId}": {
       "schema": "wallet_request",
       "description": "User deposit and withdrawal slips"
+    },
+    "/pending_receipts/{receiptId}": {
+      "schema": "pending_receipt",
+      "description": "Unified card-to-card deposit receipts for wallet top-ups and deal payments (ref_code optional; transfer_time supported)"
     },
     "/support_tickets/{ticketId}": {
       "schema": "support_ticket",

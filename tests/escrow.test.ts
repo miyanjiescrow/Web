@@ -129,6 +129,7 @@ test('RBAC permission helpers enforce owner, granular admin, and non-admin restr
     manage_kyc: true,
     manage_support: true,
     manage_finance: true,
+    manage_receipts: true,
     manage_disputes: true,
   });
 
@@ -882,6 +883,95 @@ test('SupabaseDocRef.writeRaw adapts to minimal bot-created users schemas with >
   assert.equal(saved[0].id, '1802649782');
   assert.equal(saved[0].role, 'USER');
   assert.equal(saved[0].phone_number, '09123456789');
+});
+
+test('Support role RBAC and manage_receipts permission enforce least-privilege access', async () => {
+  const {
+    DEFAULT_SUPPORT_PERMISSIONS,
+    isStaffRole,
+    hasAdminPermission,
+    hasAnyAdminPermission,
+    normalizeAdminPermissions,
+  } = await import('../src/lib/adminPermissions.ts');
+
+  assert.equal(isStaffRole('owner'), true);
+  assert.equal(isStaffRole('admin'), true);
+  assert.equal(isStaffRole('support'), true);
+  assert.equal(isStaffRole('user'), false);
+
+  const defaultSupport = { role: 'support', permissions: undefined };
+  assert.equal(hasAdminPermission(defaultSupport, 'manage_receipts'), true);
+  assert.equal(hasAdminPermission(defaultSupport, 'manage_support'), true);
+  assert.equal(hasAdminPermission(defaultSupport, 'manage_finance'), false);
+  assert.equal(hasAdminPermission(defaultSupport, 'manage_users'), false);
+  assert.equal(hasAdminPermission(defaultSupport, 'manage_kyc'), false);
+  assert.equal(hasAdminPermission(defaultSupport, 'manage_disputes'), false);
+  assert.deepEqual(normalizeAdminPermissions(undefined, 'support'), DEFAULT_SUPPORT_PERMISSIONS);
+
+  const receiptsOnlySupport = { role: 'support', permissions: { manage_receipts: true, manage_support: false } };
+  assert.equal(hasAdminPermission(receiptsOnlySupport, 'manage_receipts'), true);
+  assert.equal(hasAdminPermission(receiptsOnlySupport, 'manage_support'), false);
+  assert.equal(hasAdminPermission(receiptsOnlySupport, 'manage_finance'), false);
+
+  const financeAdminWithoutKey = { role: 'admin', permissions: { manage_finance: true, manage_users: false } };
+  assert.equal(hasAdminPermission(financeAdminWithoutKey, 'manage_receipts'), true);
+  assert.equal(hasAnyAdminPermission(financeAdminWithoutKey, ['manage_receipts', 'manage_kyc']), true);
+  assert.equal(hasAdminPermission({ role: 'user', permissions: { manage_receipts: true } }, 'manage_receipts'), false);
+});
+
+test('SupabaseDocRef preserves role=support inside JSONB data even when users_role_check rejects SUPPORT', async () => {
+  const { resolveTableTarget, rowToDocData, SupabaseFirestoreAdapter } = await import('../src/lib/supabaseDb.ts');
+  const saved: any[] = [];
+  const mockSupabase: any = {
+    from(table: string) {
+      assert.equal(table, 'users');
+      return {
+        async upsert(payload: any) {
+          if (payload.role && !['USER', 'ADMIN', 'OWNER'].includes(payload.role)) {
+            return {
+              error: {
+                code: '23514',
+                message: 'new row for relation "users" violates check constraint "users_role_check"',
+              },
+            };
+          }
+          saved.push({ ...payload });
+          return { error: null };
+        },
+        select() {
+          return {
+            eq() {
+              return {
+                async maybeSingle() {
+                  return { data: saved[0] || null, error: null };
+                },
+              };
+            },
+          };
+        },
+      };
+    },
+  };
+
+  const adapter = new SupabaseFirestoreAdapter(mockSupabase);
+  await adapter.collection('users').doc('u_sup_1').set({
+    id: 'u_sup_1',
+    full_name: 'پشتیبان شیفت صبح',
+    phone_number: '09120001122',
+    role: 'support',
+    permissions: { manage_receipts: true, manage_support: true, manage_finance: false },
+    kyc_status: 'verified',
+    wallet_balance: 0,
+    escrow_locked_balance: 0,
+  });
+
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].role, 'ADMIN');
+  assert.equal(saved[0].data.role, 'support');
+  const restored = rowToDocData(resolveTableTarget('users'), saved[0]);
+  assert.equal(restored?.role, 'support');
+  assert.equal(restored?.permissions?.manage_receipts, true);
+  assert.equal(restored?.permissions?.manage_finance, false);
 });
 
 

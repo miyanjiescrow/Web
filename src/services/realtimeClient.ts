@@ -13,6 +13,7 @@ export type RealtimeEventType =
   | 'channel:post_deleted'
   | 'deal:updated'
   | 'wallet:updated'
+  | 'receipt:updated'
   | 'ticket:updated'
   | 'dispute:updated'
   | 'user:updated'

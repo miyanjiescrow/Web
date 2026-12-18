@@ -51,9 +51,11 @@ import { buildContractPdfBuffer } from './src/lib/contractPdf';
 import {
   AdminPermissionKey,
   DEFAULT_ADMIN_PERMISSIONS,
+  DEFAULT_SUPPORT_PERMISSIONS,
   getEffectiveActorPermissions,
   hasAdminPermission,
   hasAnyAdminPermission,
+  isStaffRole,
   normalizeAdminPermissions,
   sanitizeAdminPermissionsPatch,
 } from './src/lib/adminPermissions';
@@ -1518,11 +1520,22 @@ async function bootstrap() {
   };
 
   const PERMISSION_DENIED_MESSAGES: Record<AdminPermissionKey, string> = {
+    manage_receipts: 'شما مجوز «بررسی و تایید فیش‌های واریزی و معامله» را ندارید.',
     manage_users: 'شما مجوز «مدیریت کاربران و لیمیت‌ها» را ندارید.',
     manage_kyc: 'شما مجوز «بررسی و تایید احراز هویت (KYC)» را ندارید.',
     manage_support: 'شما مجوز «پشتیبانی و پاسخ به تیکت‌ها» را ندارید.',
-    manage_finance: 'شما مجوز «بخش مالی و فیش‌ها» را ندارید.',
+    manage_finance: 'شما مجوز «بخش مالی، برداشت‌ها و گزارش درآمد» را ندارید.',
     manage_disputes: 'شما مجوز «نظارت معاملات و داوری» را ندارید.',
+  };
+
+  const isSafeReceiptImageUrl = (raw?: unknown): string | undefined => {
+    if (typeof raw !== 'string') return undefined;
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.length > 2048) return undefined;
+    if (trimmed.startsWith('/api/media/') || /^https:\/\/[^\s]+$/i.test(trimmed)) {
+      return trimmed;
+    }
+    return undefined;
   };
 
   const ensureAdminPermission = (
@@ -1586,6 +1599,32 @@ async function bootstrap() {
   };
 
   const memoryWalletRequests = new Map<string, any>();
+  const memoryPendingReceipts = new Map<string, any>();
+  const processingReceiptIds = new Set<string>();
+
+  const loadPendingReceipts = async () => {
+    const merged = new Map<string, any>(memoryPendingReceipts);
+    const firestore = getDb();
+    if (firestore) {
+      try {
+        const snap = await firestore.collection('pending_receipts').get();
+        snap.docs.forEach((d) => {
+          const data = d.data() || {};
+          merged.set(d.id, {
+            id: d.id,
+            ...data,
+            created_at: data.created_at?.toDate?.()?.toISOString?.() || data.created_at || new Date().toISOString(),
+            updated_at: data.updated_at?.toDate?.()?.toISOString?.() || data.updated_at || data.created_at || new Date().toISOString(),
+          });
+        });
+      } catch (err: any) {
+        console.warn('[RECEIPTS] Firestore/DB read failed:', err?.message || err);
+      }
+    }
+    return Array.from(merged.values()).sort(
+      (a, b) => Date.parse(String(b.created_at || 0)) - Date.parse(String(a.created_at || 0))
+    );
+  };
 
   const loadWalletRequests = async () => {
     const merged = new Map<string, any>(memoryWalletRequests);
@@ -1932,10 +1971,10 @@ async function bootstrap() {
     const authResult = await authenticateActor(req);
     if ('error' in authResult) return authResult;
     const role = authResult.actor?.role;
-    if (role === 'owner' || role === 'admin') {
+    if (isStaffRole(role)) {
       return authResult;
     }
-    return { status: 403, error: 'فقط مالک و ادمین‌ها به این بخش دسترسی دارند.' };
+    return { status: 403, error: 'فقط مالک، ادمین‌ها و پشتیبان‌ها به این بخش دسترسی دارند.' };
   };
 
   const findUserByPhone = async (targetCleanPhone: string, targetCoreDigits?: string) => {
@@ -4233,6 +4272,7 @@ async function bootstrap() {
             balances = await adjustUserWalletAtomic(uid, amt, lockDelta, false);
           }
 
+          const safeSlipUrl = isSafeReceiptImageUrl(rawReceipt.slip_image_url || rawReceipt.file_id);
           const entry = {
             ...rawReceipt,
             id: rid,
@@ -4240,15 +4280,20 @@ async function bootstrap() {
             type: rType,
             amount: amt,
             status: nextStatus,
+            source: rawReceipt.source || 'bot',
+            ...(safeSlipUrl ? { slip_image_url: safeSlipUrl } : {}),
+            ...(rawReceipt.transfer_time ? { transfer_time: String(rawReceipt.transfer_time).trim().slice(0, 80) } : {}),
             updated_at: nowIso,
             created_at: rawReceipt.created_at || nowIso,
           };
           await strictFirestoreWrite(`pending_receipts/${rid}#tgcloud-upsert-receipt`, (db) =>
             db.collection('pending_receipts').doc(rid).set(entry, { merge: true })
           );
+          memoryPendingReceipts.set(rid, entry);
           if (balances) {
             wsBroadcastUser(uid, 'wallet:updated', { userId: uid, balances });
           }
+          void wsBroadcastAdmins('receipt:updated', { receipt: entry, userId: uid });
           return res.json({ success: true, receipt: entry, ...(balances ? { balances } : {}) });
         }
 
@@ -5068,9 +5113,9 @@ async function bootstrap() {
           })
         : allUsers;
 
-      // Sort: owner/admin first, then verified/recent
+      // Sort: owner/admin/support first, then verified/recent
       filtered.sort((a, b) => {
-        const rank = (r: string) => (r === 'owner' ? 0 : r === 'admin' ? 1 : 2);
+        const rank = (r: string) => (r === 'owner' ? 0 : r === 'admin' ? 1 : r === 'support' ? 2 : 3);
         return rank(a.role) - rank(b.role);
       });
 
@@ -5110,7 +5155,7 @@ async function bootstrap() {
         });
       }
 
-      const assignedRole = ['user', 'admin', 'owner'].includes(role) ? role : 'user';
+      const assignedRole = ['user', 'admin', 'support', 'owner'].includes(role) ? role : 'user';
       const assignedKyc = ['pending', 'verified', 'rejected', 'needs_correction', 'unverified'].includes(kyc_status)
         ? kyc_status
         : 'verified';
@@ -5125,6 +5170,8 @@ async function bootstrap() {
         role: assignedRole,
         ...(assignedRole === 'admin'
           ? { permissions: sanitizeAdminPermissionsPatch(permissions, DEFAULT_ADMIN_PERMISSIONS) }
+          : assignedRole === 'support'
+          ? { permissions: sanitizeAdminPermissionsPatch(permissions, DEFAULT_SUPPORT_PERMISSIONS) }
           : {}),
         kyc_status: assignedKyc,
         is_verified: assignedKyc === 'verified',
@@ -5176,8 +5223,11 @@ async function bootstrap() {
       }
 
       const actorIsOwner = authResult.actor.role === 'owner';
+      if (!actorIsOwner && isStaffRole(targetUser.role) && String(authResult.actor.id) !== targetId) {
+        return res.status(403).json({ success: false, error: 'فقط مالک کل مجاز به تغییر حساب مالک، ادمین‌ها و پشتیبان‌ها است.' });
+      }
       if (targetUser.role === 'owner' && !actorIsOwner) {
-        return res.status(403).json({ success: false, error: 'ادمین عادی مجاز به تغییر حساب مالک کل نیست.' });
+        return res.status(403).json({ success: false, error: 'فقط مالک کل مجاز به تغییر حساب مالک کل است.' });
       }
 
       const body = req.body || {};
@@ -5206,7 +5256,7 @@ async function bootstrap() {
         updates.kyc_status = body.kyc_status;
       }
 
-      if (typeof body.role === 'string' && ['user', 'admin', 'owner'].includes(body.role) && body.role !== targetUser.role) {
+      if (typeof body.role === 'string' && ['user', 'admin', 'support', 'owner'].includes(body.role) && body.role !== targetUser.role) {
         if (!actorIsOwner) {
           return res.status(403).json({ success: false, error: 'فقط مالک کل می‌تواند نقش کاربران را تغییر دهد.' });
         }
@@ -5216,16 +5266,19 @@ async function bootstrap() {
         updates.role = body.role;
         if (body.role === 'admin' && !targetUser.permissions && !body.permissions) {
           updates.permissions = { ...DEFAULT_ADMIN_PERMISSIONS };
+        } else if (body.role === 'support' && !body.permissions) {
+          updates.permissions = { ...DEFAULT_SUPPORT_PERMISSIONS };
         }
       }
 
       if (body.permissions !== undefined) {
         if (!actorIsOwner) {
-          return res.status(403).json({ success: false, error: 'فقط مالک کل می‌تواند سطوح دسترسی ادمین‌ها را تغییر دهد.' });
+          return res.status(403).json({ success: false, error: 'فقط مالک کل می‌تواند سطوح دسترسی ادمین‌ها و پشتیبان‌ها را تغییر دهد.' });
         }
+        const effectiveRoleForDefaults = updates.role || targetUser.role;
         updates.permissions = sanitizeAdminPermissionsPatch(
           body.permissions,
-          normalizeAdminPermissions(targetUser.permissions)
+          normalizeAdminPermissions(targetUser.permissions, effectiveRoleForDefaults)
         );
       }
 
@@ -5400,11 +5453,23 @@ async function bootstrap() {
       if (targetUser.role === 'owner') {
         return res.status(400).json({ success: false, error: 'دسترسی‌های مالک کل همواره کامل است و قابل محدودسازی نیست.' });
       }
-      const nextPerms = sanitizeAdminPermissionsPatch(
-        req.body?.permissions ?? req.body,
-        normalizeAdminPermissions(targetUser.permissions)
-      );
-      const nextRole = targetUser.role === 'admin' ? 'admin' : 'admin';
+      const requestedRole =
+        typeof req.body?.role === 'string' && ['admin', 'support', 'user'].includes(req.body.role)
+          ? req.body.role
+          : null;
+      const nextRole =
+        requestedRole || (targetUser.role === 'support' ? 'support' : targetUser.role === 'admin' ? 'admin' : 'support');
+      const baseFallback =
+        nextRole === 'support' ? DEFAULT_SUPPORT_PERMISSIONS : DEFAULT_ADMIN_PERMISSIONS;
+      const nextPerms =
+        nextRole === 'user'
+          ? normalizeAdminPermissions({}, 'user')
+          : sanitizeAdminPermissionsPatch(
+              req.body?.permissions ?? req.body,
+              targetUser.role === nextRole
+                ? normalizeAdminPermissions(targetUser.permissions, nextRole)
+                : { ...baseFallback }
+            );
       const mergedUser = { ...targetUser, id: targetId, role: nextRole, permissions: nextPerms };
       memoryUsers.set(targetId, mergedUser);
 
@@ -5423,7 +5488,7 @@ async function bootstrap() {
       await recordAuditLog(
         authResult.actor,
         'admin_permissions_updated',
-        `تغییر دسترسی ادمین ${mergedUser.full_name || targetId}: ${Object.entries(nextPerms)
+        `تغییر دسترسی ${nextRole === 'support' ? 'پشتیبان' : nextRole === 'admin' ? 'ادمین' : 'کاربر'} ${mergedUser.full_name || targetId}: ${Object.entries(nextPerms)
           .filter(([, v]) => v)
           .map(([k]) => k)
           .join(', ') || 'بدون دسترسی'}`,
@@ -5431,7 +5496,7 @@ async function bootstrap() {
       );
       res.json({ success: true, user: mergedUser, permissions: nextPerms });
     } catch (err: any) {
-      res.status(500).json({ success: false, error: err?.message || 'خطا در ذخیره سطح دسترسی ادمین' });
+      res.status(500).json({ success: false, error: err?.message || 'خطا در ذخیره سطح دسترسی' });
     }
   });
 
@@ -5453,8 +5518,8 @@ async function bootstrap() {
       }
 
       const actorIsOwner = authResult.actor.role === 'owner';
-      if (!actorIsOwner && (targetUser.role === 'owner' || targetUser.role === 'admin')) {
-        return res.status(403).json({ success: false, error: 'فقط مالک کل می‌تواند وارد حساب مدیران دیگر شود.' });
+      if (!actorIsOwner && isStaffRole(targetUser.role)) {
+        return res.status(403).json({ success: false, error: 'فقط مالک کل می‌تواند وارد حساب مدیران و پشتیبان‌ها شود.' });
       }
 
       let customToken: string | null = null;
@@ -6008,7 +6073,7 @@ async function bootstrap() {
   const wsBroadcastAdmins = async (type: string, payload: any) => {
     for (const sockets of wsClientsByUser.values()) {
       for (const meta of sockets) {
-        if (meta.role === 'owner' || meta.role === 'admin') {
+        if (isStaffRole(meta.role)) {
           wsSend(meta.ws, type, payload);
         }
       }
@@ -6636,7 +6701,7 @@ async function bootstrap() {
       if (!actor) {
         return res.status(401).send('Unauthorized');
       }
-      const isAdminActor = actor.role === 'owner' || actor.role === 'admin';
+      const isAdminActor = isStaffRole(actor.role);
       const isUploader = Boolean(item.uploaderId && String(actor.id) === String(item.uploaderId));
       if (!isAdminActor && !isUploader) {
         return res.status(403).send('Forbidden');
@@ -7777,11 +7842,11 @@ async function bootstrap() {
     try {
       const actor = authResult.actor;
       const uid = String(actor.id);
-      const isAdminActor = actor.role === 'owner' || actor.role === 'admin';
+      const isAdminActor = isStaffRole(actor.role);
       const includeAll =
         isAdminActor &&
         req.query.scope === 'all' &&
-        hasAnyAdminPermission(actor, ['manage_disputes', 'manage_finance']);
+        hasAnyAdminPermission(actor, ['manage_disputes', 'manage_finance', 'manage_receipts']);
       const [all, allUsers] = await Promise.all([getAllDealsMerged(), getAllUsersMerged()]);
       const usersById = new Map<string, any>();
       for (const u of allUsers) {
@@ -10462,13 +10527,12 @@ async function bootstrap() {
     }
     try {
       const liveActor = authResult.actor;
-      const isAdminActor = liveActor.role === 'owner' || liveActor.role === 'admin';
-      const wantAll =
-        isAdminActor &&
-        req.query.scope === 'admin' &&
-        hasAdminPermission(liveActor, 'manage_finance');
+      const isAdminActor = isStaffRole(liveActor.role);
+      const canSeeAllFinance = hasAdminPermission(liveActor, 'manage_finance');
+      const canSeeDepositsOnly = !canSeeAllFinance && hasAdminPermission(liveActor, 'manage_receipts');
+      const wantAll = isAdminActor && req.query.scope === 'admin' && (canSeeAllFinance || canSeeDepositsOnly);
       const filtered = wantAll
-        ? await loadWalletRequests()
+        ? (await loadWalletRequests()).filter((r) => canSeeAllFinance || r.type === 'deposit')
         : await loadWalletRequestsForUser(String(liveActor.id));
       const pendingWithdrawTotal = filtered
         .filter((r) => String(r.user_id) === String(liveActor.id) && r.type === 'withdraw' && r.status === 'pending')
@@ -10873,7 +10937,7 @@ async function bootstrap() {
         });
       }
       const actor = authResult.actor;
-      const { type, amount, ref_code, receipt_text, document_note, note, slip_image_url, card_id, save_card, holder_name, source_card } = req.body || {};
+      const { type, amount, ref_code, receipt_text, document_note, note, slip_image_url, card_id, save_card, holder_name, source_card, transfer_time } = req.body || {};
       const reqType = type === 'withdraw' ? 'withdraw' : 'deposit';
       const amt = Math.floor(Number(amount || 0));
       if (!Number.isFinite(amt) || amt < 10000) {
@@ -10887,22 +10951,14 @@ async function bootstrap() {
 
       const explicitRefRaw = normalizeDigits(String(ref_code || '')).trim();
       const cleanReceiptText = normalizeDigits(String(receipt_text || document_note || note || '')).trim().slice(0, 1000);
+      const cleanTransferTime = normalizeDigits(String(transfer_time || '')).trim().slice(0, 80);
       let cleanRefCode = normalizeDigits(String(explicitRefRaw || matchedSavedCard?.number || '')).trim();
-      const cleanSlipUrl =
-        typeof slip_image_url === 'string' && slip_image_url.trim().length > 0 && slip_image_url.trim().length <= 2048
-          ? slip_image_url.trim()
-          : undefined;
+      const cleanSlipUrl = isSafeReceiptImageUrl(slip_image_url);
 
       let cleanSourceCard: string | undefined;
       let sourceBankName: string | undefined;
       if (reqType === 'deposit') {
-        const hasTextReceipt = cleanReceiptText.length >= 3 || explicitRefRaw.length >= 3;
-        if (!cleanSlipUrl && !hasTextReceipt) {
-          return res.status(400).json({
-            success: false,
-            error: 'لطفاً تصویر فیش واریزی را بارگذاری کنید یا متن فیش را وارد نمایید.',
-          });
-        }
+        // Tracking/ref code is OPTIONAL — amount + transfer time OR slip image OR note/ref is sufficient.
         if (!cleanRefCode && cleanReceiptText) {
           cleanRefCode = cleanReceiptText.slice(0, 64);
         }
@@ -11061,6 +11117,8 @@ async function bootstrap() {
         type: reqType,
         amount: amt,
         ref_code: cleanRefCode || '',
+        source: 'web',
+        ...(cleanTransferTime ? { transfer_time: cleanTransferTime } : {}),
         ...(cleanReceiptText ? { receipt_text: cleanReceiptText, document_note: cleanReceiptText } : explicitRefRaw ? { document_note: explicitRefRaw } : {}),
         ...(payoutKind ? { payout_kind: payoutKind } : {}),
         ...(resolvedBankName ? { bank_name: resolvedBankName } : {}),
@@ -11098,6 +11156,9 @@ async function bootstrap() {
       }
 
       void wsBroadcastAdmins('wallet:updated', { userId: uid, request: record });
+      if (reqType === 'deposit') {
+        void wsBroadcastAdmins('receipt:updated', { receipt: { ...record, type: 'wallet', source_table: 'wallet_requests' }, userId: uid });
+      }
       res.json({
         success: true,
         request: record,
@@ -11178,9 +11239,8 @@ async function bootstrap() {
     if ('error' in authResult) {
       return res.status(authResult.status).json({ success: false, error: authResult.error });
     }
-    const permCheck = ensureAdminPermission(authResult.actor, 'manage_finance');
-    if (!permCheck.ok) {
-      return res.status(permCheck.status).json({ success: false, error: permCheck.error });
+    if (!hasAnyAdminPermission(authResult.actor, ['manage_finance', 'manage_receipts'])) {
+      return res.status(403).json({ success: false, error: 'شما مجوز تایید یا رد فیش‌های مالی را ندارید.' });
     }
     const reqId = String(req.params.reqId || '').trim();
     if (processingWalletReqIds.has(reqId)) {
@@ -11189,6 +11249,7 @@ async function bootstrap() {
     processingWalletReqIds.add(reqId);
     try {
       const decision = req.body?.decision === 'rejected' ? 'rejected' : 'approved';
+      const rejectReason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 300) : '';
       const firestore = getDb();
       let slip = memoryWalletRequests.get(reqId);
       if (!slip && firestore) {
@@ -11204,6 +11265,9 @@ async function bootstrap() {
       }
       if (!slip) {
         return res.status(404).json({ success: false, error: 'درخواست مالی یافت نشد.' });
+      }
+      if (slip.type === 'withdraw' && !hasAdminPermission(authResult.actor, 'manage_finance')) {
+        return res.status(403).json({ success: false, error: 'تسویه درخواست برداشت نیازمند دسترسی بخش مالی است.' });
       }
       if (slip.status !== 'pending') {
         return res.status(400).json({ success: false, error: 'این درخواست پیش‌تر بررسی شده است.' });
@@ -11221,7 +11285,9 @@ async function bootstrap() {
         ...slip,
         status: decision,
         decided_by: String(authResult.actor.id),
+        decided_by_name: authResult.actor.full_name || 'پشتیبان',
         decided_at: decidedAt,
+        ...(decision === 'rejected' && rejectReason ? { reject_reason: rejectReason } : {}),
       };
 
       let txCommitted = false;
@@ -11355,6 +11421,9 @@ async function bootstrap() {
       const balances = { wallet_balance: nextWallet, escrow_locked_balance: curLocked };
       wsBroadcastUser(targetUid, 'wallet:updated', { userId: targetUid, request: updatedSlip, balances });
       void wsBroadcastAdmins('wallet:updated', { userId: targetUid, request: updatedSlip, balances });
+      if (slip.type === 'deposit') {
+        void wsBroadcastAdmins('receipt:updated', { receipt: updatedSlip, userId: targetUid });
+      }
       void recordAuditLog(
         authResult.actor,
         `wallet_request_${decision}`,
@@ -11875,6 +11944,522 @@ async function bootstrap() {
   app.patch('/api/wallet/cards/:cardId/default', handleSetDefaultCard);
   app.delete('/api/wallet/cards/:cardId', handleDeleteCard);
 
+  // --- Unified Pending Receipts (Bot + Web Wallet & Deal Card-to-Card Receipts) ---
+  app.post('/api/deals/:contractId/receipt', async (req, res) => {
+    const authResult = await authenticateActor(req);
+    if ('error' in authResult) {
+      return res.status(authResult.status).json({ success: false, error: authResult.error });
+    }
+    try {
+      const actor = authResult.actor;
+      const uid = String(actor.id);
+      if (!checkBucketLimit(walletReqRateMap, `deal_rcpt:${uid}`, 15, 60 * 60 * 1000)) {
+        return res.status(429).json({
+          success: false,
+          error: 'تعداد ارسال فیش در یک ساعت اخیر بیش از حد مجاز بوده است. لطفاً کمی بعد تلاش کنید.',
+        });
+      }
+      const cid = String(req.params.contractId || '').trim();
+      const deal = await getDealByContractId(cid);
+      if (!deal) {
+        return res.status(404).json({ success: false, error: 'قرارداد مورد نظر یافت نشد.' });
+      }
+      if (!isUserDealBuyer(deal, actor)) {
+        return res.status(403).json({ success: false, error: 'فقط خریدار/کارفرما مجاز به ارسال فیش پرداخت معامله است.' });
+      }
+      const curStatus = normalizeDealStatus(deal.status);
+      if (curStatus !== 'awaiting_payment' && curStatus !== 'awaiting_receipt_approval') {
+        return res.status(400).json({
+          success: false,
+          error: 'این قرارداد در وضعیت انتظار پرداخت قرار ندارد.',
+        });
+      }
+
+      const limits = await loadGlobalLimits();
+      const feePercent = Math.max(0, Math.min(15, Number(deal.fee_percent ?? limits.platform_fee_percent ?? DEFAULT_PLATFORM_FEE_PERCENT)));
+      const breakdown = computeCommissionBreakdown(
+        Math.max(0, Math.round(Number(deal.amount || 0))),
+        feePercent,
+        normalizeCommissionPayer(deal.commission_payer)
+      );
+      const expectedPayable = Number(deal.employer_total_payable || breakdown.employerTotalPayable || deal.amount || 0);
+      const rawAmt = Number(req.body?.amount ?? expectedPayable);
+      const amt = Math.floor(Number.isFinite(rawAmt) && rawAmt > 0 ? rawAmt : expectedPayable);
+      if (!Number.isFinite(amt) || amt < 10000) {
+        return res.status(400).json({ success: false, error: 'مبلغ واریزی باید حداقل ۱۰,۰۰۰ تومان باشد.' });
+      }
+
+      const cleanTransferTime = normalizeDigits(String(req.body?.transfer_time || '')).trim().slice(0, 80);
+      const explicitRefRaw = normalizeDigits(String(req.body?.ref_code || '')).trim().slice(0, 80);
+      const cleanNote = normalizeDigits(String(req.body?.receipt_text || req.body?.note || req.body?.description || '')).trim().slice(0, 1000);
+      const cleanSlipUrl = isSafeReceiptImageUrl(req.body?.slip_image_url);
+
+      let cleanSourceCard: string | undefined;
+      let sourceBankName: string | undefined;
+      if (req.body?.source_card && String(req.body.source_card).trim()) {
+        const rawSource = normalizeDigits(String(req.body.source_card)).replace(/[^0-9]/g, '');
+        if (rawSource.length === 16) {
+          const srcCheck = isValidIranianCard(rawSource);
+          if (!srcCheck.valid) {
+            return res.status(400).json({ success: false, error: 'شماره کارت مبدأ ۱۶ رقمی معتبر نیست.' });
+          }
+          cleanSourceCard = formatIranianCard(srcCheck.normalized);
+          sourceBankName = detectIranianBankName(srcCheck.normalized) || undefined;
+        } else if (rawSource.length === 4) {
+          cleanSourceCard = `••••-••••-••••-${rawSource}`;
+        } else {
+          return res.status(400).json({
+            success: false,
+            error: 'کارت مبدأ باید ۱۶ رقم معتبر یا ۴ رقم آخر کارت باشد.',
+          });
+        }
+      }
+
+      // Duplicate ref_code check ONLY when user optionally supplies a compact tracking code
+      if (explicitRefRaw && /^[A-Za-z0-9\-_]{5,40}$/.test(explicitRefRaw)) {
+        const normRef = explicitRefRaw.replace(/[\s\-_]/g, '').toLowerCase();
+        const existingReceipts = await loadPendingReceipts();
+        const dup = existingReceipts.find(
+          (r) =>
+            (r.status === 'pending' || r.status === 'approved') &&
+            normalizeDigits(String(r.ref_code || '')).replace(/[\s\-_]/g, '').toLowerCase() === normRef
+        );
+        if (dup) {
+          return res.status(409).json({
+            success: false,
+            error: 'این شماره پیگیری قبلاً در سیستم ثبت شده است.',
+          });
+        }
+      }
+
+      const nowIso = new Date().toISOString();
+      const rid = `rcpt_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+      const receipt: Record<string, any> = {
+        id: rid,
+        type: 'contract',
+        related_id: cid,
+        contract_id: cid,
+        contract_title: String(deal.title || cid),
+        user_id: uid,
+        user_name: String(actor.full_name || 'خریدار میانجی'),
+        phone: String(actor.phone_number || ''),
+        amount: amt,
+        expected_amount: expectedPayable,
+        source: 'web',
+        status: 'pending',
+        ...(cleanTransferTime ? { transfer_time: cleanTransferTime } : {}),
+        ...(explicitRefRaw ? { ref_code: explicitRefRaw } : {}),
+        ...(cleanNote ? { receipt_text: cleanNote, description: cleanNote } : {}),
+        ...(cleanSlipUrl ? { slip_image_url: cleanSlipUrl, file_id: cleanSlipUrl } : {}),
+        ...(cleanSourceCard ? { source_card: cleanSourceCard } : {}),
+        ...(sourceBankName ? { source_bank_name: sourceBankName } : {}),
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+
+      await strictFirestoreWrite(`pending_receipts/${rid}#deal-receipt`, (db) =>
+        db.collection('pending_receipts').doc(rid).set(receipt, { merge: true })
+      );
+      memoryPendingReceipts.set(rid, receipt);
+
+      const dealDocId = String(deal.id || cid);
+      const prevTimeline = Array.isArray(deal.timeline) ? deal.timeline : [];
+      const prevHistory = Array.isArray(deal.history) ? deal.history : [];
+      const receiptSummary = `فیش کارت‌به‌کارت به مبلغ ${amt.toLocaleString()} تومان${cleanTransferTime ? ` (ساعت ${cleanTransferTime})` : ''} ثبت شد و در انتظار تایید مالک/پشتیبان است.`;
+      const dealPatch: Record<string, any> = {
+        status: 'awaiting_receipt_approval',
+        pending_receipt_id: rid,
+        receipt_submitted_at: nowIso,
+        timeline: [
+          ...prevTimeline,
+          {
+            id: `tl_${Date.now()}`,
+            type: 'status_change',
+            status: 'awaiting_receipt_approval',
+            actor_id: uid,
+            actor_name: String(actor.full_name || 'خریدار'),
+            note: receiptSummary,
+            ...(cleanSlipUrl ? { attachment_url: cleanSlipUrl } : {}),
+            timestamp: nowIso,
+          },
+        ],
+        history: [
+          ...prevHistory,
+          { event: receiptSummary, timestamp: nowIso, actor: String(actor.full_name || 'خریدار'), actor_id: uid },
+        ],
+        updated_at: nowIso,
+        updatedAt: nowIso,
+      };
+
+      await strictFirestoreWrite(`deals/${dealDocId}#receipt-submitted`, (db) =>
+        db.collection('deals').doc(dealDocId).set({ ...dealPatch, updatedAt: FieldValue.serverTimestamp() }, { merge: true })
+      );
+      const updatedDeal = await enrichDealWithParties({ ...deal, ...dealPatch });
+      memoryDeals.set(cid, updatedDeal);
+
+      wsBroadcastUser(uid, 'deal:updated', { contract: updatedDeal });
+      if (updatedDeal.seller_id && !isPendingPartyId(updatedDeal.seller_id)) {
+        wsBroadcastUser(String(updatedDeal.seller_id), 'deal:updated', { contract: updatedDeal });
+      }
+      wsBroadcastRoom(`contract:${cid}`, 'deal:updated', { contract: updatedDeal });
+      void wsBroadcastAdmins('receipt:updated', { receipt, userId: uid });
+      void wsBroadcastAdmins('deal:updated', { contract: updatedDeal });
+
+      void recordAuditLog(
+        actor,
+        'deal_receipt_submitted',
+        `ارسال فیش کارت‌به‌کارت معامله ${cid} به مبلغ ${amt.toLocaleString()} تومان`,
+        { type: 'pending_receipt', id: rid }
+      );
+
+      res.json({ success: true, receipt, deal: updatedDeal });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err?.message || 'خطا در ثبت فیش پرداخت معامله' });
+    }
+  });
+
+  app.get('/api/admin/pending-receipts', async (req, res) => {
+    const authResult = await authenticateAdmin(req);
+    if ('error' in authResult) {
+      return res.status(authResult.status).json({ success: false, error: authResult.error });
+    }
+    if (!hasAnyAdminPermission(authResult.actor, ['manage_receipts', 'manage_finance'])) {
+      return res.status(403).json({
+        success: false,
+        error: 'شما مجوز بررسی و تایید فیش‌های واریزی را ندارید.',
+      });
+    }
+    try {
+      const [rawPending, rawWalletReqs, allUsers, allDeals] = await Promise.all([
+        loadPendingReceipts(),
+        loadWalletRequests(),
+        getAllUsersMerged(),
+        getAllDealsMerged(),
+      ]);
+
+      const usersById = new Map<string, any>();
+      for (const u of allUsers) {
+        for (const tok of getUserIdentityTokens(u)) {
+          if (!usersById.has(tok)) usersById.set(tok, u);
+        }
+      }
+      const dealsById = new Map<string, any>();
+      for (const d of allDeals) {
+        if (d.contract_id) dealsById.set(String(d.contract_id), d);
+        if (d.id) dealsById.set(String(d.id), d);
+      }
+
+      const linkedWalletReqIds = new Set<string>();
+      const unified: any[] = [];
+
+      for (const r of rawPending) {
+        if (r.wallet_request_id) linkedWalletReqIds.add(String(r.wallet_request_id));
+        const u = usersById.get(String(r.user_id || ''));
+        const dealRef = r.contract_id || (r.type === 'contract' ? r.related_id : '');
+        const d = dealRef ? dealsById.get(String(dealRef)) : undefined;
+        const safeUrl = isSafeReceiptImageUrl(r.slip_image_url || r.file_id);
+        unified.push({
+          ...r,
+          id: String(r.id),
+          source_table: 'pending_receipts',
+          source: r.source || 'bot',
+          type: String(r.type || 'wallet'),
+          user_name: r.user_name || u?.full_name || 'کاربر میانجی',
+          phone: r.phone || u?.phone_number || '',
+          ...(dealRef ? { contract_id: String(dealRef) } : {}),
+          ...(d?.title && !r.contract_title ? { contract_title: String(d.title) } : {}),
+          ...(safeUrl ? { slip_image_url: safeUrl } : {}),
+        });
+      }
+
+      for (const w of rawWalletReqs) {
+        if (w.type !== 'deposit') continue;
+        if (linkedWalletReqIds.has(String(w.id))) continue;
+        const u = usersById.get(String(w.user_id || ''));
+        const safeUrl = isSafeReceiptImageUrl(w.slip_image_url);
+        unified.push({
+          ...w,
+          id: String(w.id),
+          source_table: 'wallet_requests',
+          source: w.source || 'web',
+          type: 'wallet',
+          related_id: String(w.user_id || ''),
+          user_name: w.user_name || u?.full_name || 'کاربر میانجی',
+          phone: w.phone || u?.phone_number || '',
+          ...(safeUrl ? { slip_image_url: safeUrl } : {}),
+        });
+      }
+
+      unified.sort((a, b) => {
+        const aPend = a.status === 'pending' ? 0 : 1;
+        const bPend = b.status === 'pending' ? 0 : 1;
+        if (aPend !== bPend) return aPend - bPend;
+        return Date.parse(String(b.created_at || 0)) - Date.parse(String(a.created_at || 0));
+      });
+
+      res.json({ success: true, receipts: unified });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err?.message || 'خطا در دریافت لیست فیش‌های واریزی' });
+    }
+  });
+
+  app.post('/api/admin/pending-receipts/:receiptId/decide', async (req, res) => {
+    const authResult = await authenticateAdmin(req);
+    if ('error' in authResult) {
+      return res.status(authResult.status).json({ success: false, error: authResult.error });
+    }
+    if (!hasAnyAdminPermission(authResult.actor, ['manage_receipts', 'manage_finance'])) {
+      return res.status(403).json({
+        success: false,
+        error: 'شما مجوز تایید یا رد فیش‌های واریزی را ندارید.',
+      });
+    }
+
+    const receiptId = String(req.params.receiptId || '').trim();
+    if (!receiptId) {
+      return res.status(400).json({ success: false, error: 'شناسه فیش نامعتبر است.' });
+    }
+    if (processingReceiptIds.has(receiptId)) {
+      return res.status(409).json({ success: false, error: 'این فیش هم‌اکنون در حال پردازش است.' });
+    }
+    processingReceiptIds.add(receiptId);
+
+    try {
+      const decision: 'approved' | 'rejected' = req.body?.decision === 'rejected' ? 'rejected' : 'approved';
+      const rejectReason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 300) : '';
+      const firestore = getDb();
+
+      let receipt = memoryPendingReceipts.get(receiptId);
+      if (firestore) {
+        const snap = await firestore.collection('pending_receipts').doc(receiptId).get().catch(() => null);
+        if (snap?.exists) {
+          const d = snap.data() || {};
+          receipt = {
+            id: snap.id,
+            ...d,
+            created_at: d.created_at?.toDate?.()?.toISOString?.() || d.created_at || new Date().toISOString(),
+          };
+        }
+      }
+      if (!receipt) {
+        return res.status(404).json({ success: false, error: 'فیش مورد نظر یافت نشد.' });
+      }
+      if (String(receipt.status || 'pending') !== 'pending') {
+        return res.status(400).json({ success: false, error: 'این فیش پیش‌تر بررسی شده است.' });
+      }
+
+      const targetUid = String(receipt.user_id || '');
+      if (!targetUid) {
+        return res.status(400).json({ success: false, error: 'شناسه کاربر روی این فیش ثبت نشده است.' });
+      }
+      const amt = Math.max(0, Math.round(Number(receipt.amount || 0)));
+      if (decision === 'approved' && amt <= 0) {
+        return res.status(400).json({ success: false, error: 'مبلغ فیش باید بیشتر از صفر باشد.' });
+      }
+
+      const rType = String(receipt.type || 'wallet');
+      const dealIdRef = String(receipt.contract_id || (rType === 'contract' ? receipt.related_id || '' : '')).trim();
+      const nowIso = new Date().toISOString();
+
+      let balances: { wallet_balance: number; escrow_locked_balance: number; free_balance?: number } | undefined;
+      let updatedDeal: any = undefined;
+
+      const updatedReceipt: Record<string, any> = {
+        ...receipt,
+        status: decision,
+        decided_by: String(authResult.actor.id),
+        decided_by_name: String(authResult.actor.full_name || 'پشتیبان'),
+        decided_at: nowIso,
+        updated_at: nowIso,
+        ...(decision === 'rejected' && rejectReason ? { reject_reason: rejectReason } : {}),
+      };
+
+      // Update status first on Firestore/Supabase to guard against duplicate races
+      if (decision === 'approved') {
+        // Unified accounting rule:
+        // wallet top-up: wallet += amt (lockDelta = 0)
+        // deal/milestone/extra_edit card-to-card payment: wallet += amt AND escrow_locked += amt
+        const lockDelta = rType === 'contract' || rType === 'milestone' || rType === 'extra_edit' ? amt : 0;
+        balances = await adjustUserWalletAtomic(targetUid, amt, lockDelta, false);
+
+        await recordTransaction(firestore, {
+          user_id: targetUid,
+          contract_id: dealIdRef || receiptId,
+          amount: amt,
+          type: 'deposit',
+          status: 'completed',
+          description:
+            rType === 'wallet'
+              ? `تایید فیش واریز شارژ کیف پول${receipt.transfer_time ? ` (ساعت ${receipt.transfer_time})` : ''}`
+              : `تایید فیش کارت‌به‌کارت معامله ${dealIdRef}${receipt.transfer_time ? ` (ساعت ${receipt.transfer_time})` : ''}`,
+        });
+
+        if (lockDelta > 0) {
+          await recordTransaction(firestore, {
+            user_id: targetUid,
+            contract_id: dealIdRef || receiptId,
+            amount: amt,
+            type: 'escrow_lock',
+            status: 'completed',
+            description: `قفل امن وجه از فیش کارت‌به‌کارت ${dealIdRef || receiptId}`,
+          });
+        }
+      }
+
+      await strictFirestoreWrite(`pending_receipts/${receiptId}#decide`, (db) =>
+        db.collection('pending_receipts').doc(receiptId).set(updatedReceipt, { merge: true })
+      );
+      memoryPendingReceipts.set(receiptId, updatedReceipt);
+
+      // Sync linked wallet_request if one exists
+      if (receipt.wallet_request_id) {
+        const wId = String(receipt.wallet_request_id);
+        const wPrev = memoryWalletRequests.get(wId);
+        const wPatch = {
+          ...(wPrev || {}),
+          id: wId,
+          status: decision,
+          decided_by: String(authResult.actor.id),
+          decided_by_name: String(authResult.actor.full_name || 'پشتیبان'),
+          decided_at: nowIso,
+          ...(decision === 'rejected' && rejectReason ? { reject_reason: rejectReason } : {}),
+        };
+        if (firestore) {
+          await firestore.collection('wallet_requests').doc(wId).set(wPatch, { merge: true }).catch(() => {});
+        }
+        if (wPrev) memoryWalletRequests.set(wId, wPatch);
+      }
+
+      // Transition linked deal if this is a contract receipt
+      if (rType === 'contract' && dealIdRef) {
+        const deal = await getDealByContractId(dealIdRef);
+        if (deal) {
+          const dealDocId = String(deal.id || dealIdRef);
+          const curDealStatus = normalizeDealStatus(deal.status);
+          const prevTimeline = Array.isArray(deal.timeline) ? deal.timeline : [];
+          const prevHistory = Array.isArray(deal.history) ? deal.history : [];
+          const staffName = String(authResult.actor.full_name || 'پشتیبان');
+
+          if (decision === 'approved' && ['awaiting_payment', 'awaiting_receipt_approval'].includes(curDealStatus)) {
+            const deadlineDays = Math.max(1, Math.min(365, Number(deal.deadline || 7) || 7));
+            const deliveryDue = new Date(Date.now() + deadlineDays * 86400000).toISOString();
+            const useStaged = Boolean((deal.staged_payment ?? deal.is_milestone) && Array.isArray(deal.milestones) && deal.milestones.length >= 2);
+            const note = `فیش کارت‌به‌کارت به مبلغ ${amt.toLocaleString()} تومان توسط ${staffName} تایید و در حساب امانت قفل شد.`;
+            const patchFields: Record<string, any> = {
+              status: 'active',
+              escrow_deposit_status: 'paid_locked',
+              locked_amount: amt,
+              escrow_locked_amount: amt,
+              escrow_released_amount: 0,
+              paid_at: nowIso,
+              delivery_due_at: deliveryDue,
+              delivery_deadline: deliveryDue,
+              receipt_decided_at: nowIso,
+              receipt_decided_by: String(authResult.actor.id),
+              ...(useStaged ? { milestones: deal.milestones.map((m: any, i: number) => ({ ...m, status: i === 0 ? 'active' : 'pending' })) } : {}),
+              timeline: [
+                ...prevTimeline,
+                { id: `tl_${Date.now()}`, type: 'status_change', status: 'active', actor_id: String(authResult.actor.id), actor_name: staffName, note, timestamp: nowIso },
+              ],
+              history: [
+                ...prevHistory,
+                { event: note, timestamp: nowIso, actor: staffName, actor_id: String(authResult.actor.id) },
+              ],
+              updated_at: nowIso,
+              updatedAt: nowIso,
+            };
+            await strictFirestoreWrite(`deals/${dealDocId}#receipt-approved`, (db) =>
+              db.collection('deals').doc(dealDocId).set({ ...patchFields, updatedAt: FieldValue.serverTimestamp() }, { merge: true })
+            );
+            updatedDeal = await enrichDealWithParties({ ...deal, ...patchFields });
+            memoryDeals.set(dealIdRef, updatedDeal);
+          } else if (decision === 'rejected' && curDealStatus === 'awaiting_receipt_approval') {
+            const note = `فیش کارت‌به‌کارت توسط ${staffName} رد شد${rejectReason ? `: ${rejectReason}` : '.'} لطفاً مجدداً فیش معتبر ارسال کنید.`;
+            const patchFields: Record<string, any> = {
+              status: 'awaiting_payment',
+              receipt_decided_at: nowIso,
+              receipt_decided_by: String(authResult.actor.id),
+              receipt_reject_reason: rejectReason || '',
+              timeline: [
+                ...prevTimeline,
+                { id: `tl_${Date.now()}`, type: 'status_change', status: 'awaiting_payment', actor_id: String(authResult.actor.id), actor_name: staffName, note, timestamp: nowIso },
+              ],
+              history: [
+                ...prevHistory,
+                { event: note, timestamp: nowIso, actor: staffName, actor_id: String(authResult.actor.id) },
+              ],
+              updated_at: nowIso,
+              updatedAt: nowIso,
+            };
+            await strictFirestoreWrite(`deals/${dealDocId}#receipt-rejected`, (db) =>
+              db.collection('deals').doc(dealDocId).set({ ...patchFields, updatedAt: FieldValue.serverTimestamp() }, { merge: true })
+            );
+            updatedDeal = await enrichDealWithParties({ ...deal, ...patchFields });
+            memoryDeals.set(dealIdRef, updatedDeal);
+          }
+        }
+      }
+
+      const msgTitle =
+        decision === 'approved'
+          ? rType === 'wallet'
+            ? 'فیش شارژ کیف پول تایید شد'
+            : 'فیش پرداخت معامله تایید شد'
+          : 'فیش واریزی رد شد';
+      const msgBody =
+        decision === 'approved'
+          ? rType === 'wallet'
+            ? `فیش واریزی شما به مبلغ ${amt.toLocaleString()} تومان تایید و به کیف پول اضافه شد.`
+            : `فیش پرداخت معامله ${dealIdRef} به مبلغ ${amt.toLocaleString()} تومان تایید و در حساب امانت قفل شد.`
+          : `فیش واریزی شما به مبلغ ${amt.toLocaleString()} تومان رد شد${rejectReason ? ` (دلیل: ${rejectReason})` : ''}.`;
+
+      void pushUserNotification(
+        targetUid,
+        msgTitle,
+        msgBody,
+        `🧾 <b>${msgTitle}</b>\n\n${msgBody}`,
+        {
+          kind: rType === 'wallet' ? 'wallet' : 'deal',
+          url: rType === 'wallet' ? '/?view=wallet' : dealIdRef ? `/?view=detail&contract_id=${dealIdRef}` : '/?view=wallet',
+          tag: `mianji-receipt-${receiptId}`,
+        }
+      );
+
+      if (updatedDeal) {
+        const bBal = balances
+          ? { [targetUid]: { wallet_balance: balances.wallet_balance, escrow_locked_balance: balances.escrow_locked_balance } }
+          : undefined;
+        wsBroadcastUser(targetUid, 'deal:updated', { contract: updatedDeal, ...(bBal ? { balances: bBal } : {}) });
+        if (updatedDeal.seller_id && !isPendingPartyId(updatedDeal.seller_id)) {
+          wsBroadcastUser(String(updatedDeal.seller_id), 'deal:updated', { contract: updatedDeal });
+        }
+        wsBroadcastRoom(`contract:${dealIdRef}`, 'deal:updated', { contract: updatedDeal });
+        void wsBroadcastAdmins('deal:updated', { contract: updatedDeal });
+      }
+      if (balances) {
+        wsBroadcastUser(targetUid, 'wallet:updated', { userId: targetUid, balances });
+      }
+      void wsBroadcastAdmins('receipt:updated', { receipt: updatedReceipt, userId: targetUid, balances });
+      void recordAuditLog(
+        authResult.actor,
+        `pending_receipt_${decision}`,
+        `${decision === 'approved' ? 'تایید' : 'رد'} فیش ${receiptId} (${rType}) مبلغ ${amt.toLocaleString()} تومان${rejectReason ? ` - دلیل: ${rejectReason}` : ''}`,
+        { type: 'pending_receipt', id: receiptId }
+      );
+
+      res.json({
+        success: true,
+        receipt: updatedReceipt,
+        ...(balances ? { balances } : {}),
+        ...(updatedDeal ? { deal: updatedDeal } : {}),
+      });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err?.message || 'خطا در بررسی فیش واریزی' });
+    } finally {
+      processingReceiptIds.delete(receiptId);
+    }
+  });
+
   app.get('/api/admin/finance/summary', async (req, res) => {
     const authResult = await authenticateAdmin(req);
     if ('error' in authResult) {
@@ -12128,7 +12713,7 @@ async function bootstrap() {
     }
     try {
       const actor = authResult.actor;
-      const isAdminActor = actor.role === 'owner' || actor.role === 'admin';
+      const isAdminActor = isStaffRole(actor.role);
       const wantAll =
         isAdminActor &&
         req.query.scope === 'admin' &&
@@ -13098,6 +13683,7 @@ async function bootstrap() {
     deals: mapToEntries(memoryDeals),
     dealDrafts: mapToEntries(memoryDealDrafts),
     walletRequests: mapToEntries(memoryWalletRequests),
+    pendingReceipts: mapToEntries(memoryPendingReceipts),
     transactions: mapToEntries(memoryTransactions),
     directChats: mapToEntries(memoryDirectChats),
     directMessages: mapToEntries(memoryDirectMessages),
@@ -13128,6 +13714,7 @@ async function bootstrap() {
       restoreMap(memoryDeals, initialDiskSnapshot.deals);
       restoreMap(memoryDealDrafts, initialDiskSnapshot.dealDrafts);
       restoreMap(memoryWalletRequests, initialDiskSnapshot.walletRequests);
+      restoreMap(memoryPendingReceipts, initialDiskSnapshot.pendingReceipts);
       restoreMap(memoryTransactions, initialDiskSnapshot.transactions);
       restoreMap(memoryDirectChats, initialDiskSnapshot.directChats);
       restoreMap(memoryDirectMessages, initialDiskSnapshot.directMessages);
