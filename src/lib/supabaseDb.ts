@@ -1254,7 +1254,7 @@ export class SupabaseDocRef {
           : null;
       let kycTryIdx = 0;
 
-      for (let attempt = 0; attempt < 14; attempt++) {
+      for (let attempt = 0; attempt < 45; attempt++) {
         const { error } = await this.client.from(target.table).upsert(candidateRow, { onConflict: 'id' });
         if (!error) return;
         const msg = String(error.message || '');
@@ -1266,7 +1266,6 @@ export class SupabaseDocRef {
         if (
           missingCol &&
           missingCol !== 'id' &&
-          missingCol !== 'data' &&
           Object.prototype.hasOwnProperty.call(candidateRow, missingCol)
         ) {
           delete candidateRow[missingCol];
@@ -1307,6 +1306,10 @@ export class SupabaseDocRef {
           }
           if (nullCol === 'full_name' && !candidateRow.full_name) {
             candidateRow.full_name = 'کاربر میانجی';
+            continue;
+          }
+          if (nullCol === 'username' && (candidateRow.username === null || candidateRow.username === undefined)) {
+            candidateRow.username = '';
             continue;
           }
         }

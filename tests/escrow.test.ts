@@ -818,4 +818,70 @@ test('New bot /start users without phone map nullable phone_number, normalize ca
   assert.equal(saved[0].full_name, 'Amir');
 });
 
+test('SupabaseDocRef.writeRaw adapts to minimal bot-created users schemas with >15 missing columns and missing data jsonb', async () => {
+  const { SupabaseFirestoreAdapter } = await import('../src/lib/supabaseDb.ts');
+  const minimalCols = new Set(['id', 'telegram_id', 'full_name', 'phone_number', 'wallet_balance', 'role']);
+  const saved: any[] = [];
+  let attempts = 0;
+
+  const minimalBotSupabase: any = {
+    from() {
+      return {
+        async upsert(payload: any) {
+          attempts += 1;
+          for (const key of Object.keys(payload)) {
+            if (!minimalCols.has(key)) {
+              return {
+                error: {
+                  code: 'PGRST204',
+                  message: `Could not find the '${key}' column of 'users' in the schema cache`,
+                },
+              };
+            }
+          }
+          if (payload.role && !['USER', 'ADMIN'].includes(payload.role)) {
+            return {
+              error: {
+                code: '23514',
+                message: 'new row for relation "users" violates check constraint "users_role_check"',
+              },
+            };
+          }
+          saved.push({ ...payload });
+          return { error: null };
+        },
+        select() {
+          return {
+            eq() {
+              return {
+                async maybeSingle() {
+                  return { data: saved[0] || null, error: null };
+                },
+              };
+            },
+          };
+        },
+      };
+    },
+  };
+
+  const adapter = new SupabaseFirestoreAdapter(minimalBotSupabase);
+  await adapter.collection('users').doc('1802649782').set({
+    id: '1802649782',
+    telegram_id: '1802649782',
+    full_name: 'کاربر ربات',
+    phone_number: '09123456789',
+    wallet_balance: 50000,
+    role: 'user',
+    kyc_status: 'pending',
+    national_id: '0012345679',
+  });
+
+  assert.ok(attempts >= 18, `Expected >=18 retry attempts across missing columns, got ${attempts}`);
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].id, '1802649782');
+  assert.equal(saved[0].role, 'USER');
+  assert.equal(saved[0].phone_number, '09123456789');
+});
+
 

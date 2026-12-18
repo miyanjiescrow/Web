@@ -94,74 +94,121 @@ const hasExplicitDb = () => Boolean((supabaseState.configured && supabaseState.r
 
 // Dedicated IPv4 keep-alive HTTPS agent for Telegram Bot API (prevents 15-30s Node/undici IPv6 connect hangs on containers)
 const telegramIpv4Agent = new https.Agent({ keepAlive: true, maxSockets: 16 });
-const telegramBotRequest = (
+const telegramFreshAgent = new https.Agent({ keepAlive: false, maxSockets: 8 });
+const telegramBotRequest = async (
   botToken: string,
   method: string,
   payload?: Record<string, any>,
   timeoutMs = 4500
-): Promise<{ ok: boolean; status: number; json: any; error?: string }> =>
-  new Promise((resolve) => {
-    const cleanToken = String(botToken || '').trim();
-    if (!cleanToken) {
-      resolve({ ok: false, status: 0, json: {}, error: 'missing_token' });
-      return;
-    }
-    const bodyStr = payload ? JSON.stringify(payload) : '';
-    const isPost = Boolean(payload);
-    let settled = false;
-    const finish = (result: { ok: boolean; status: number; json: any; error?: string }) => {
-      if (settled) return;
-      settled = true;
-      resolve(result);
-    };
+): Promise<{ ok: boolean; status: number; json: any; error?: string }> => {
+  const cleanToken = String(botToken || '').trim();
+  if (!cleanToken) {
+    return { ok: false, status: 0, json: {}, error: 'missing_token' };
+  }
+  const bodyStr = payload ? JSON.stringify(payload) : '';
+  const isPost = Boolean(payload);
 
-    const req = https.request(
-      {
-        hostname: 'api.telegram.org',
-        port: 443,
-        path: `/bot${cleanToken}/${method}`,
-        method: isPost ? 'POST' : 'GET',
-        family: 4,
-        agent: telegramIpv4Agent,
-        headers: isPost
-          ? {
-              'Content-Type': 'application/json',
-              'Content-Length': Buffer.byteLength(bodyStr),
-            }
-          : {},
-      },
-      (res) => {
-        const chunks: Buffer[] = [];
-        res.on('data', (chunk) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
-        res.on('end', () => {
-          const raw = Buffer.concat(chunks).toString('utf8');
-          let json: any = {};
-          try {
-            json = raw ? JSON.parse(raw) : {};
-          } catch {}
-          const status = Number(res.statusCode || 0);
-          finish({
-            ok: status >= 200 && status < 300 && Boolean(json?.ok),
-            status,
-            json,
+  const runOnce = (agent: https.Agent, ms: number): Promise<{ ok: boolean; status: number; json: any; error?: string; resetBeforeResponse?: boolean }> =>
+    new Promise((resolve) => {
+      let settled = false;
+      let responseReceived = false;
+      let hardTimer: NodeJS.Timeout | null = null;
+      let req: ReturnType<typeof https.request> | null = null;
+
+      const finish = (result: { ok: boolean; status: number; json: any; error?: string; resetBeforeResponse?: boolean }) => {
+        if (settled) return;
+        settled = true;
+        if (hardTimer) {
+          clearTimeout(hardTimer);
+          hardTimer = null;
+        }
+        resolve(result);
+      };
+
+      // Strict wall-clock timer covering DNS lookup, TCP connect, TLS handshake, and response
+      hardTimer = setTimeout(() => {
+        try {
+          req?.destroy(new Error('Telegram API wall-clock timeout'));
+        } catch {}
+        finish({ ok: false, status: 0, json: {}, error: 'timeout' });
+      }, ms);
+
+      req = https.request(
+        {
+          hostname: 'api.telegram.org',
+          port: 443,
+          path: `/bot${cleanToken}/${method}`,
+          method: isPost ? 'POST' : 'GET',
+          family: 4,
+          agent,
+          headers: isPost
+            ? {
+                'Content-Type': 'application/json',
+                'Content-Length': Buffer.byteLength(bodyStr),
+              }
+            : {},
+        },
+        (res) => {
+          responseReceived = true;
+          const chunks: Buffer[] = [];
+          res.on('data', (chunk) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
+          res.on('end', () => {
+            const raw = Buffer.concat(chunks).toString('utf8');
+            let json: any = {};
+            try {
+              json = raw ? JSON.parse(raw) : {};
+            } catch {}
+            const status = Number(res.statusCode || 0);
+            finish({
+              ok: status >= 200 && status < 300 && Boolean(json?.ok),
+              status,
+              json,
+            });
           });
-        });
+          res.on('error', (err: any) => {
+            finish({ ok: false, status: 0, json: {}, error: String(err?.message || err || 'response_error') });
+          });
+        }
+      );
+
+      req.setTimeout(ms, () => {
+        try {
+          req?.destroy(new Error('Telegram API socket idle timeout'));
+        } catch {}
+        finish({ ok: false, status: 0, json: {}, error: 'timeout' });
+      });
+      req.on('error', (err: any) => {
+        const msg = String(err?.message || err || 'network_error');
+        const code = String(err?.code || '');
+        const resetBeforeResponse =
+          !responseReceived &&
+          (code === 'ECONNRESET' ||
+            code === 'EPIPE' ||
+            code === 'ENOTFOUND' ||
+            msg.toLowerCase().includes('socket hang up') ||
+            msg.toLowerCase().includes('econnreset'));
+        finish({ ok: false, status: 0, json: {}, error: msg, resetBeforeResponse });
+      });
+
+      if (isPost && bodyStr) {
+        req.write(bodyStr);
       }
-    );
-
-    req.setTimeout(timeoutMs, () => {
-      req.destroy(new Error('Telegram API timeout'));
-      finish({ ok: false, status: 0, json: {}, error: 'timeout' });
-    });
-    req.on('error', (err: any) => {
-      finish({ ok: false, status: 0, json: {}, error: String(err?.message || err || 'network_error') });
+      req.end();
     });
 
-    if (isPost && bodyStr) {
-      req.write(bodyStr);
-    }
-    req.end();
-  });
+  const startedAt = Date.now();
+  const firstBudget = Math.max(1500, Math.min(timeoutMs, timeoutMs));
+  const first = await runOnce(telegramIpv4Agent, firstBudget);
+  if (first.ok || !first.resetBeforeResponse) {
+    return { ok: first.ok, status: first.status, json: first.json, ...(first.error ? { error: first.error } : {}) };
+  }
+  const remaining = timeoutMs - (Date.now() - startedAt);
+  if (remaining < 1500) {
+    return { ok: false, status: first.status, json: first.json, error: first.error };
+  }
+  const retry = await runOnce(telegramFreshAgent, remaining);
+  return { ok: retry.ok, status: retry.status, json: retry.json, ...(retry.error ? { error: retry.error } : {}) };
+};
 
 const isGcpRuntime =
   process.env.RENDER !== 'true' &&
@@ -604,6 +651,7 @@ async function bootstrap() {
 
   let snapshotFlushRequested = () => {};
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '8mb' }));
   app.use((req, res, next) => {
     if (!hasDbReady() && req.path.startsWith('/api/') && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
@@ -789,11 +837,12 @@ async function bootstrap() {
         })();
       }
       const nowIso = new Date().toISOString();
-      const row = {
+      const otpHash = hashOtpCode(coreDigits, code);
+      const baseRow: Record<string, any> = {
         id: coreDigits,
         phone: canonicalPhone,
         code: null,
-        code_hash: hashOtpCode(coreDigits, code),
+        code_hash: otpHash,
         expires,
         attempts: 0,
         purpose,
@@ -801,7 +850,7 @@ async function bootstrap() {
         data: {
           id: coreDigits,
           phone: canonicalPhone,
-          code_hash: hashOtpCode(coreDigits, code),
+          code_hash: otpHash,
           expires,
           attempts: 0,
           purpose,
@@ -811,14 +860,41 @@ async function bootstrap() {
         updated_at: nowIso,
       };
       try {
-        const { error } = await Promise.race([
-          supabaseState.client.from('otp_codes').upsert(row, { onConflict: 'id' }),
-          new Promise<{ error: any }>((resolve) =>
-            setTimeout(() => resolve({ error: { message: 'OTP write timeout' } }), 2500)
-          ),
-        ]);
-        if (error) {
-          pushRuntimeLog('warn', 'auth', `خطا در ذخیره موقت OTP در دیتابیس (${coreDigits})`, error.message || String(error));
+        const candidateRow: Record<string, any> = { ...baseRow };
+        let lastErr: any = null;
+        for (let attempt = 0; attempt < 10; attempt++) {
+          const { error } = await Promise.race([
+            supabaseState.client.from('otp_codes').upsert(candidateRow, { onConflict: 'id' }),
+            new Promise<{ error: any }>((resolve) =>
+              setTimeout(() => resolve({ error: { message: 'OTP write timeout' } }), 2500)
+            ),
+          ]);
+          if (!error) {
+            lastErr = null;
+            break;
+          }
+          lastErr = error;
+          const msg = String(error.message || '');
+          const errCodeStr = String((error as any).code || '');
+          const missingColMatch =
+            msg.match(/Could not find the ['"]([^'"]+)['"] column/i) ||
+            msg.match(/column ['"]([^'"]+)['"] of relation ['"][^'"]+['"] does not exist/i);
+          const missingCol = missingColMatch?.[1];
+          if (missingCol && missingCol !== 'id' && Object.prototype.hasOwnProperty.call(candidateRow, missingCol)) {
+            delete candidateRow[missingCol];
+            continue;
+          }
+          if (errCodeStr === '23502' && msg.includes('code') && candidateRow.code === null) {
+            const hasHashField =
+              Object.prototype.hasOwnProperty.call(candidateRow, 'code_hash') ||
+              Object.prototype.hasOwnProperty.call(candidateRow, 'data');
+            candidateRow.code = hasHashField ? `h_${otpHash.slice(0, 14)}` : code;
+            continue;
+          }
+          break;
+        }
+        if (lastErr) {
+          pushRuntimeLog('warn', 'auth', `خطا در ذخیره موقت OTP در دیتابیس (${coreDigits})`, lastErr.message || String(lastErr));
         }
       } catch (err: any) {
         pushRuntimeLog('warn', 'auth', `خطا در ذخیره موقت OTP در دیتابیس (${coreDigits})`, err?.message || String(err));
@@ -902,20 +978,20 @@ async function bootstrap() {
     if (supabaseState.ready && supabaseState.client && primaryDb && /^\d{10}$/.test(coreDigits)) {
       try {
         const orExpr = [
-          `id.eq.${coreDigits}`,
-          `id.eq.0${coreDigits}`,
-          `id.eq.98${coreDigits}`,
-          `id.eq.+98${coreDigits}`,
-          `id.eq.0098${coreDigits}`,
-          `id.eq.u_${coreDigits}`,
-          `phone.eq.${coreDigits}`,
-          `phone.eq.0${coreDigits}`,
-          `phone.eq.98${coreDigits}`,
-          `phone.eq.+98${coreDigits}`,
-          `phone.eq.0098${coreDigits}`,
+          `id.eq."${coreDigits}"`,
+          `id.eq."0${coreDigits}"`,
+          `id.eq."98${coreDigits}"`,
+          `id.eq."+98${coreDigits}"`,
+          `id.eq."0098${coreDigits}"`,
+          `id.eq."u_${coreDigits}"`,
+          `phone.eq."${coreDigits}"`,
+          `phone.eq."0${coreDigits}"`,
+          `phone.eq."98${coreDigits}"`,
+          `phone.eq."+98${coreDigits}"`,
+          `phone.eq."0098${coreDigits}"`,
           `phone.ilike.%${coreDigits}%`,
         ].join(',');
-        const { data: rows, error } = await Promise.race([
+        let { data: rows, error } = await Promise.race([
           supabaseState.client
             .from('otp_codes')
             .select('*')
@@ -923,12 +999,22 @@ async function bootstrap() {
             .order('updated_at', { ascending: false })
             .limit(10),
           new Promise<{ data: null; error: any }>((resolve) =>
-            setTimeout(() => resolve({ data: null, error: { message: 'OTP read timeout' } }), 5000)
+            setTimeout(() => resolve({ data: null, error: { message: 'OTP read timeout' } }), 4000)
           ),
         ]);
+        if (error && String(error.message || '').toLowerCase().includes('updated_at')) {
+          const retry = await Promise.race([
+            supabaseState.client.from('otp_codes').select('*').or(orExpr).limit(10),
+            new Promise<{ data: null; error: any }>((resolve) =>
+              setTimeout(() => resolve({ data: null, error: { message: 'OTP read timeout' } }), 4000)
+            ),
+          ]);
+          rows = retry.data;
+          error = retry.error;
+        }
         if (!error && Array.isArray(rows)) {
           for (const r of rows) {
-            pushRow(primaryDb, String(r.id), { ...(r.data || {}), ...r });
+            pushRow(primaryDb, String(r.id), { ...(r.data && typeof r.data === 'object' ? r.data : {}), ...r });
           }
         }
       } catch {}
@@ -982,11 +1068,12 @@ async function bootstrap() {
     const variants = otpPhoneVariants(coreDigits);
     if (supabaseState.ready && supabaseState.client && /^\d{10}$/.test(coreDigits)) {
       try {
+        const quoted = variants.map((v) => `"${v}"`).join(',');
         await Promise.race([
           supabaseState.client
             .from('otp_codes')
             .delete()
-            .or(`id.in.(${variants.join(',')}),phone.in.(${variants.join(',')})`),
+            .or(`id.in.(${quoted}),phone.in.(${quoted})`),
           new Promise((resolve) => setTimeout(resolve, 2000)),
         ]);
       } catch {}
@@ -1683,7 +1770,7 @@ async function bootstrap() {
         const usersCol = getUsersCol();
         const candidateTokens = Array.from(new Set([clean, stripped, stripped ? `u_${stripped}` : ''].filter((t) => /^[a-zA-Z0-9_+-]+$/.test(t))));
         if (candidateTokens.length > 0) {
-          const orExpr = candidateTokens.flatMap((t) => [`id.eq.${t}`, `telegram_id.eq.${t}`]).join(',');
+          const orExpr = candidateTokens.flatMap((t) => [`id.eq."${t}"`, `telegram_id.eq."${t}"`]).join(',');
           const { data: rows, error } = await Promise.race([
             supabaseState.client.from('users').select('*').or(orExpr).limit(4),
             new Promise<{ data: null; error: any }>((resolve) => setTimeout(() => resolve({ data: null, error: null }), 3000)),
@@ -1862,13 +1949,18 @@ async function bootstrap() {
       return null;
     }
 
+    const hasNumericTelegramIdentity = (u: any) => {
+      const candidates = [u?.telegram_id, u?.telegramId, u?.tg_id, u?.chat_id, u?.data?.telegram_id, u?.data?.chat_id, u?.id];
+      return candidates.some((v) => /^-?\d+$/.test(String(v ?? '').trim()) || /^u_-?\d+$/.test(String(v ?? '').trim()));
+    };
+
     const scoreUserRow = (u: any) =>
-      (u?.telegram_id ? 1000 : 0) +
-      (String(u?.kyc_status || '').toLowerCase() === 'verified' ? 100 : 0) +
-      (Number(u?.wallet_balance || 0) + Number(u?.escrow_locked_balance || 0) > 0 ? 50 : 0) +
+      (u?.telegram_id || u?.data?.telegram_id ? 1000 : hasNumericTelegramIdentity(u) ? 500 : 0) +
+      (String(u?.kyc_status || u?.data?.kyc_status || '').toLowerCase() === 'verified' ? 100 : 0) +
+      (Number(u?.wallet_balance ?? u?.data?.wallet_balance ?? 0) + Number(u?.escrow_locked_balance ?? u?.data?.escrow_locked_balance ?? 0) > 0 ? 50 : 0) +
       (u?.phone_core_digits ? 10 : 0);
 
-    // 1. Direct indexed Supabase lookup first (covers 9xx, 09xx, 989xx, +989xx, 00989xx, u_<core10>)
+    // 1. Direct indexed Supabase lookup first (covers 9xx, 09xx, 989xx, +989xx, 00989xx, u_<core10>, spaces/dashes, Persian digits & JSONB data)
     if (supabaseState.ready && supabaseState.client) {
       try {
         const usersCol = getUsersCol();
@@ -1880,21 +1972,31 @@ async function bootstrap() {
           return applyEnvRoleOverride({ ...mapped, id: String(sorted[0].id), _col: usersCol });
         };
 
-        const exactOrClauses = [
-          `phone_core_digits.eq.${core10}`,
-          `phone_number.eq.0${core10}`,
-          `phone_number.eq.${core10}`,
-          `phone_number.eq.98${core10}`,
-          `phone_number.eq.+98${core10}`,
-          `phone_number.eq.0098${core10}`,
-          `id.eq.u_${core10}`,
-        ].join(',');
-        const { data: exactRows, error: exactErr } = await Promise.race([
+        const phoneNumberClauses = [
+          `phone_number.eq."0${core10}"`,
+          `phone_number.eq."${core10}"`,
+          `phone_number.eq."98${core10}"`,
+          `phone_number.eq."+98${core10}"`,
+          `phone_number.eq."0098${core10}"`,
+          `id.eq."u_${core10}"`,
+        ];
+        const exactOrClauses = [`phone_core_digits.eq."${core10}"`, ...phoneNumberClauses].join(',');
+        let { data: exactRows, error: exactErr } = await Promise.race([
           supabaseState.client.from('users').select('*').or(exactOrClauses).limit(6),
           new Promise<{ data: null; error: any }>((resolve) =>
             setTimeout(() => resolve({ data: null, error: { message: 'Supabase phone lookup timeout' } }), 3500)
           ),
         ]);
+        if (exactErr && String(exactErr.message || '').toLowerCase().includes('phone_core_digits')) {
+          const retry = await Promise.race([
+            supabaseState.client.from('users').select('*').or(phoneNumberClauses.join(',')).limit(6),
+            new Promise<{ data: null; error: any }>((resolve) =>
+              setTimeout(() => resolve({ data: null, error: { message: 'Supabase phone lookup timeout' } }), 3000)
+            ),
+          ]);
+          exactRows = retry.data;
+          exactErr = retry.error;
+        }
         if (exactErr) {
           pushRuntimeLog('warn', 'supabase', 'هشدار جستجوی شماره در Supabase', exactErr.message);
         } else if (Array.isArray(exactRows) && exactRows.length > 0) {
@@ -1905,9 +2007,10 @@ async function bootstrap() {
           }
         }
 
-        // Secondary bounded pattern lookup for formatted phone numbers (spaces/dashes)
+        // Secondary bounded pattern lookup for formatted phone numbers (spaces/dashes like "+98 912 345 6789")
+        const spacedLike = `%${core10.slice(0, 3)}%${core10.slice(3, 6)}%${core10.slice(6)}%`;
         const { data: patternRows } = await Promise.race([
-          supabaseState.client.from('users').select('*').ilike('phone_number', `%${core10}%`).limit(5),
+          supabaseState.client.from('users').select('*').ilike('phone_number', spacedLike).limit(8),
           new Promise<{ data: null }>((resolve) => setTimeout(() => resolve({ data: null }), 2500)),
         ]);
         if (Array.isArray(patternRows) && patternRows.length > 0) {
@@ -1915,6 +2018,37 @@ async function bootstrap() {
           if (user) {
             console.log(`[SUPABASE] User found by phone pattern: ${user.id}`);
             return user;
+          }
+        }
+
+        // Tertiary normalized JS scan (handles Persian/Arabic digits, alternative column names, or JSONB-only phone fields)
+        const { data: scanRows } = await Promise.race([
+          supabaseState.client.from('users').select('*').range(0, 999),
+          new Promise<{ data: null }>((resolve) => setTimeout(() => resolve({ data: null }), 3000)),
+        ]);
+        if (Array.isArray(scanRows) && scanRows.length > 0) {
+          const matchedRows = scanRows.filter((r: any) => {
+            const d = r?.data && typeof r.data === 'object' ? r.data : {};
+            const rowCore = getPhoneCore10(
+              r?.phone_number ??
+                r?.phone ??
+                r?.phoneNumber ??
+                r?.mobile ??
+                r?.phone_core_digits ??
+                d.phone_number ??
+                d.phone ??
+                d.phoneNumber ??
+                d.mobile ??
+                d.phone_core_digits
+            );
+            return rowCore === core10 || String(r?.id) === `u_${core10}`;
+          });
+          if (matchedRows.length > 0) {
+            const user = mapPickedUser(matchedRows);
+            if (user) {
+              console.log(`[SUPABASE] User found by normalized scan: ${user.id}`);
+              return user;
+            }
           }
         }
         return null;
@@ -1927,14 +2061,20 @@ async function bootstrap() {
     if (hasDbReady() && !supabaseState.ready) {
       try {
         let usersSnapshot: any = null;
-        const primaryUsers = getUsersCol();
-        if (primaryUsers) {
+        let usedCol: any = getUsersCol();
+        if (usedCol) {
           try {
-            const byCore = await primaryUsers.where('phone_core_digits', '==', core10).limit(5).get().catch(() => null);
+            const byCore = await Promise.race([
+              usedCol.where('phone_core_digits', '==', core10).limit(5).get().catch(() => null),
+              new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000)),
+            ]);
             if (byCore && !byCore.empty) {
               usersSnapshot = byCore;
             } else {
-              usersSnapshot = await primaryUsers.get();
+              usersSnapshot = await Promise.race([
+                usedCol.get(),
+                new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Firestore users scan timeout')), 4000)),
+              ]);
             }
           } catch (primaryErr: any) {
             pushRuntimeLog('warn', 'supabase', 'خطا در خواندن جدول users', primaryErr?.message || String(primaryErr));
@@ -1944,7 +2084,11 @@ async function bootstrap() {
               const fallbackUsers = getUsersCol(true);
               if (fallbackUsers) {
                 try {
-                  usersSnapshot = await fallbackUsers.get();
+                  usersSnapshot = await Promise.race([
+                    fallbackUsers.get(),
+                    new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Firestore fallback scan timeout')), 4000)),
+                  ]);
+                  usedCol = fallbackUsers;
                 } catch (e: any) {
                   console.warn('[DB] Admin read unavailable:', e?.message || e);
                 }
@@ -1962,7 +2106,7 @@ async function bootstrap() {
             matches.sort((a: any, b: any) => scoreUserRow(b.data()) - scoreUserRow(a.data()));
             const match = matches[0];
             console.log(`[DB] User found: ${match.id} for phone 0${core10}`);
-            return applyEnvRoleOverride({ id: match.id, ...match.data(), _col: primaryUsers });
+            return applyEnvRoleOverride({ id: match.id, ...match.data(), _col: usedCol });
           }
         }
       } catch (err: any) {
@@ -1975,7 +2119,7 @@ async function bootstrap() {
       const memMatch = Array.from(memoryUsers.values()).find(
         (u: any) =>
           String(u.id) !== 'u_admin_owner' &&
-          getPhoneCore10(u.phone_number || u.phone || u.phone_core_digits) === core10
+          getPhoneCore10(u.phone_number || u.phone || u.phoneNumber || u.mobile || u.phone_core_digits) === core10
       );
       if (memMatch) {
         console.log(`[MEMORY] User found: ${memMatch.id} for phone 0${core10}`);
@@ -1994,18 +2138,24 @@ async function bootstrap() {
       try {
         const usersCol = getUsersCol();
         const isNumeric = /^-?\d+$/.test(cleanTgId);
-        const orClauses = [
-          `telegram_id.eq.${cleanTgId}`,
-          `id.eq.${cleanTgId}`,
-          `id.eq.u_${cleanTgId}`,
-          ...(isNumeric ? [`chat_id.eq.${cleanTgId}`] : []),
-        ].join(',');
-        const { data: rows, error } = await Promise.race([
+        const baseClauses = [`telegram_id.eq."${cleanTgId}"`, `id.eq."${cleanTgId}"`, `id.eq."u_${cleanTgId}"`];
+        const orClauses = [...baseClauses, ...(isNumeric ? [`chat_id.eq.${cleanTgId}`] : [])].join(',');
+        let { data: rows, error } = await Promise.race([
           supabaseState.client.from('users').select('*').or(orClauses).limit(3),
           new Promise<{ data: null; error: any }>((resolve) =>
             setTimeout(() => resolve({ data: null, error: { message: 'Supabase tg lookup timeout' } }), 3500)
           ),
         ]);
+        if (error && String(error.message || '').toLowerCase().includes('chat_id')) {
+          const retry = await Promise.race([
+            supabaseState.client.from('users').select('*').or(baseClauses.join(',')).limit(3),
+            new Promise<{ data: null; error: any }>((resolve) =>
+              setTimeout(() => resolve({ data: null, error: { message: 'Supabase tg lookup timeout' } }), 3000)
+            ),
+          ]);
+          rows = retry.data;
+          error = retry.error;
+        }
         if (error) {
           pushRuntimeLog('warn', 'supabase', 'هشدار جستجوی telegram_id در Supabase', error.message);
         } else if (Array.isArray(rows) && rows.length > 0) {
@@ -2179,6 +2329,9 @@ async function bootstrap() {
           userObj?.tg_id,
           userObj?.chat_id,
           userObj?.chatId,
+          userObj?.data?.telegram_id,
+          userObj?.data?.tg_id,
+          userObj?.data?.chat_id,
           userObj?.id,
           userObj?.role === 'owner' ? process.env.OWNER_ID : null,
           userObj?.role === 'admin' ? process.env.ADMIN_ID : null,
@@ -2211,6 +2364,7 @@ async function bootstrap() {
       const botToken = (process.env.BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || '').trim();
       let telegramDelivered = false;
       let deliveryFailureReason = '';
+      let deliveryTimedOut = false;
       let needBotStart = false;
 
       const sendTelegramOtpPromise = (async () => {
@@ -2237,14 +2391,20 @@ async function bootstrap() {
               `⚠️ این کد تا ۱۵ دقیقه دیگر معتبر است. لطفا آن را در اختیار دیگران قرار ندهید.`,
             parse_mode: 'Markdown',
           },
-          4500
+          11000
         );
         if (tgRes.ok) {
           telegramDelivered = true;
           console.log(`[AUTH] Sent Telegram OTP to chat ${targetTelegramId}`);
         } else if (tgRes.error) {
           console.error('[AUTH] Failed to send Telegram OTP via Bot API:', tgRes.error);
-          deliveryFailureReason = 'ارتباط سرور با تلگرام برقرار نشد. لطفاً چند لحظه بعد دوباره تلاش کنید.';
+          if (tgRes.error === 'timeout') {
+            deliveryTimedOut = true;
+            deliveryFailureReason =
+              'پاسخ تلگرام با تاخیر همراه شد. اگر کد تایید در ربات تلگرام برای شما ارسال شده است، می‌توانید مستقیماً کد را وارد کنید یا دوباره تلاش نمایید.';
+          } else {
+            deliveryFailureReason = 'ارتباط سرور با تلگرام برقرار نشد. لطفاً چند لحظه بعد دوباره تلاش کنید.';
+          }
         } else {
           const errCode = tgRes.json?.error_code || tgRes.status;
           const desc = String(tgRes.json?.description || 'Unknown Telegram error');
@@ -2274,10 +2434,15 @@ async function bootstrap() {
       // In production, never pretend OTP was sent to Telegram if delivery failed
       if (isProd && !telegramDelivered) {
         pushRuntimeLog('error', 'telegram', `عدم ارسال کد OTP برای شماره ${coreDigits}`, deliveryFailureReason);
-        void clearOtpRecord(coreDigits);
-        return res.status(502).json({
+        // Preserve OTP record when request timed out in case Telegram still delivered the message
+        if (!deliveryTimedOut) {
+          void clearOtpRecord(coreDigits);
+        }
+        return res.status(deliveryTimedOut ? 504 : 502).json({
           success: false,
           telegramDelivered: false,
+          otpMaybeDelivered: deliveryTimedOut,
+          phone: canonicalPhone,
           needRegistration: needBotStart,
           error: deliveryFailureReason || 'ارسال کد به تلگرام انجام نشد. لطفاً ابتدا ربات را استارت کنید.',
         });

@@ -1697,7 +1697,7 @@ export default function App() {
     remoteLog('info', `Login attempt for phone: ${cleanPhone}`);
 
     const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 12000);
+    const timeoutId = window.setTimeout(() => controller.abort(), 28000);
     try {
       const res = await fetch('/api/auth/send-otp', {
         method: 'POST',
@@ -1712,7 +1712,14 @@ export default function App() {
         otpRes = JSON.parse(rawText);
       } catch {
         remoteLog('error', 'send-otp returned non-JSON', rawText.slice(0, 300));
-        return { error: 'سرور در حال بارگذاری است. لطفاً چند لحظه دیگر امتحان کنید.' };
+        return {
+          error:
+            res.status === 504 || res.status === 502
+              ? 'پاسخ سرور با تاخیر همراه شد. اگر کد تایید در ربات تلگرام برای شما ارسال شده، می‌توانید کد را وارد کنید یا دوباره تلاش نمایید.'
+              : 'سرور در حال بارگذاری است. لطفاً چند لحظه دیگر امتحان کنید.',
+          otpMaybeDelivered: res.status === 504 || res.status === 502,
+          phone: cleanPhone,
+        };
       }
 
       if (otpRes.success && (otpRes.telegramDelivered || otpRes.previewOtp)) {
@@ -1728,12 +1735,19 @@ export default function App() {
             : otpRes.error || 'ارسال کد تایید به تلگرام انجام نشد. لطفاً ابتدا ربات را استارت کنید.',
           needRegistration: otpRes.needRegistration,
           previewMode: Boolean(otpRes.previewMode),
+          otpMaybeDelivered: Boolean(otpRes.otpMaybeDelivered) || res.status === 504,
+          phone: otpRes.phone || cleanPhone,
         };
       }
     } catch (err: any) {
       remoteLog('error', 'Login Exception', err);
       if (err?.name === 'AbortError') {
-        return { error: 'پاسخ سرور بیش از حد طول کشید. لطفاً دوباره تلاش کنید.' };
+        return {
+          error:
+            'مدت زیادی پاسخی از سمت سرور نیومده. اگر کد تایید در ربات تلگرام برای شما ارسال شده، می‌توانید کد را وارد کنید یا دوباره تلاش نمایید.',
+          otpMaybeDelivered: true,
+          phone: cleanPhone,
+        };
       }
       return { error: `خطای ارتباط با سرور: ${err.message}` };
     } finally {
@@ -1791,7 +1805,7 @@ export default function App() {
     setIsLoggingIn(true);
 
     const verifyController = new AbortController();
-    const verifyTimeoutId = window.setTimeout(() => verifyController.abort(), 12000);
+    const verifyTimeoutId = window.setTimeout(() => verifyController.abort(), 25000);
     try {
       const res = await fetch('/api/auth/verify-otp', {
         method: 'POST',
@@ -1910,6 +1924,15 @@ export default function App() {
     setLoginPhone('');
     setPreviewOtp(null);
     setOtpChallenge(null);
+  };
+
+  const handleProceedToOtp = (phone: string) => {
+    const parsed = parseIranMobile(phone);
+    if (!parsed.valid) return;
+    setLoginPhone(parsed.local);
+    setPreviewOtp(null);
+    setOtpChallenge(null);
+    setIsOtpSent(true);
   };
 
   const handleLogout = async (skipServerLogout = false) => {
@@ -2150,6 +2173,7 @@ export default function App() {
                   onRegisterPreview={handleRegisterPreview}
                   onVerify={handleVerifyOtp}
                   onResetPhone={handleResetOtp}
+                  onProceedToOtp={handleProceedToOtp}
                   isLoading={isLoggingIn}
                   isOtpSent={isOtpSent}
                   loginPhone={loginPhone}
@@ -2697,6 +2721,7 @@ function AuthView({
   onRegisterPreview,
   onVerify,
   onResetPhone,
+  onProceedToOtp,
   isLoading,
   isOtpSent,
   loginPhone,
@@ -2712,10 +2737,18 @@ function AuthView({
   onOpenSupport,
   onOpenAbout,
 }: {
-  onLogin: (p: string) => Promise<{ success?: boolean; error?: string; needRegistration?: boolean; previewMode?: boolean } | void>;
+  onLogin: (p: string) => Promise<{
+    success?: boolean;
+    error?: string;
+    needRegistration?: boolean;
+    previewMode?: boolean;
+    otpMaybeDelivered?: boolean;
+    phone?: string;
+  } | void>;
   onRegisterPreview?: (p: string, fullName: string) => Promise<{ success?: boolean; error?: string }>;
   onVerify: (c: string, fallbackPhone?: string) => Promise<{ success?: boolean; error?: string }>;
   onResetPhone: () => void;
+  onProceedToOtp?: (p: string) => void;
   isLoading: boolean;
   isOtpSent: boolean;
   loginPhone: string;
@@ -2739,14 +2772,18 @@ function AuthView({
   const [code, setCode] = useState('');
   const [error, setError] = useState('');
   const [needReg, setNeedReg] = useState(false);
+  const [canProceedToOtp, setCanProceedToOtp] = useState(false);
   const [clickCount, setClickCount] = useState(0);
   const autoSubmittedCodeRef = useRef<string>('');
-  const isPreviewMode = previewMode ?? !Boolean((import.meta as any).env?.PROD);
+  const isPreviewMode = previewMode === true;
 
   useEffect(() => {
     if (!isOtpSent) {
       autoSubmittedCodeRef.current = '';
       setCode('');
+    } else {
+      setCanProceedToOtp(false);
+      setError('');
     }
   }, [isOtpSent]);
 
@@ -2764,12 +2801,14 @@ function AuthView({
     if (isLoading || !phone) return;
     setError('');
     setNeedReg(false);
+    setCanProceedToOtp(false);
     const res = await onLogin(phone);
     if (res && typeof res === 'object') {
       if (res.error) setError(res.error);
+      setCanProceedToOtp(Boolean(res.otpMaybeDelivered));
       if (res.needRegistration) {
         setNeedReg(true);
-        if (res.previewMode || isPreviewMode) {
+        if (res.previewMode === true) {
           setShowQuickReg(true);
         }
       }
@@ -2914,6 +2953,7 @@ function AuthView({
                   setPhone(normalizeDigits(e.target.value));
                   setError('');
                   setNeedReg(false);
+                  setCanProceedToOtp(false);
                   onClearBotAuthError?.();
                 }}
                 onKeyDown={(e) => e.key === 'Enter' && (showQuickReg ? submitQuickRegister() : submitPhone())}
@@ -2980,6 +3020,20 @@ function AuthView({
                   <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
                   <p className="text-xs font-bold text-rose-400 flex-1 leading-relaxed">{error}</p>
                 </div>
+                {canProceedToOtp && parsedPhoneInput.valid && onProceedToOtp && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setError('');
+                      setCanProceedToOtp(false);
+                      onProceedToOtp(parsedPhoneInput.local);
+                    }}
+                    className="w-full h-9 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-black text-[11px] flex items-center justify-center gap-1.5 transition-all active:scale-95"
+                  >
+                    <CheckCircle2 size={13} />
+                    کد را دریافت کرده‌ام / ورود کد تایید
+                  </button>
+                )}
                 <div className="flex items-center gap-2">
                   {needReg && (
                     <a
@@ -2993,9 +3047,11 @@ function AuthView({
                     </a>
                   )}
                   <button
+                    type="button"
                     onClick={() => {
                       setError('');
                       setNeedReg(false);
+                      setCanProceedToOtp(false);
                     }}
                     className={`h-9 px-3 bg-white/10 hover:bg-white/15 text-slate-200 rounded-xl text-[11px] font-bold transition-all active:scale-95 ${
                       needReg ? '' : 'w-full'
