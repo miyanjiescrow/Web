@@ -49,6 +49,7 @@ import { HoldToSignControl, HoldToSignModal } from './components/HoldToSignContr
 import PrintableDocumentModal, { PrintableReceiptData } from './components/PrintableDocumentModal';
 import OnboardingTutorialModal from './components/OnboardingTutorialModal';
 import RulesAndHelpCenter from './components/RulesAndHelpCenter';
+import LegalChatConsentPanel, { LegalChatConsent } from './components/LegalChatConsentPanel';
 import { downloadCsvFile } from './lib/csvExport';
 import {
   ADMIN_PERMISSION_META,
@@ -3313,19 +3314,19 @@ function EscrowBalanceCard({
   const heroDigitsLen = formattedAvailable.length;
   const heroSizeClass =
     heroDigitsLen > 14
-      ? 'text-[1.22rem] sm:text-[1.45rem]'
+      ? 'text-[1.05rem] sm:text-[1.15rem]'
       : heroDigitsLen > 11
-      ? 'text-[1.38rem] sm:text-[1.6rem]'
-      : 'text-[1.65rem] sm:text-[1.85rem]';
+      ? 'text-[1.2rem] sm:text-[1.3rem]'
+      : 'text-[1.4rem] sm:text-[1.5rem]';
 
   const formattedTotal = walletBalance.toLocaleString();
   const formattedLocked = lockedBalance.toLocaleString();
   const formattedPending = pendingWithdrawTotal.toLocaleString();
   const maxSubLen = Math.max(formattedTotal.length, formattedLocked.length, formattedPending.length);
-  const subNumClass = maxSubLen > 11 ? 'text-[11px]' : 'text-xs';
+  const subNumClass = maxSubLen > 10 ? 'text-[10px]' : 'text-[11px]';
 
   return (
-    <div className="relative w-full max-w-[440px] mx-auto py-2 [perspective:1100px]">
+    <div className="relative w-full max-w-[295px] sm:max-w-[300px] mx-auto py-1.5 [perspective:1100px]">
       {/* Levitating Cast Floor Shadow */}
       <div
         aria-hidden="true"
@@ -3362,7 +3363,7 @@ function EscrowBalanceCard({
           rotateY: { type: 'spring', stiffness: 260, damping: 24 },
         }}
         whileHover={{ scale: 1.01 }}
-        className={`group relative overflow-hidden rounded-[14px] border border-slate-200/25 px-4 sm:px-5 py-4 text-white backdrop-blur-xl shadow-[0_20px_42px_-16px_rgba(8,13,26,0.72),inset_0_1px_1px_rgba(255,255,255,0.34)] [transform-style:preserve-3d] ${
+        className={`group relative overflow-hidden rounded-[14px] border border-slate-200/25 px-3 py-3 text-white backdrop-blur-xl shadow-[0_20px_42px_-16px_rgba(8,13,26,0.72),inset_0_1px_1px_rgba(255,255,255,0.34)] [transform-style:preserve-3d] ${
           onCardClick ? 'cursor-pointer' : ''
         }`}
         style={{
@@ -3386,111 +3387,111 @@ function EscrowBalanceCard({
 
         <div className="relative z-10">
           {/* Top Header */}
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5 min-w-0">
+          <div className="flex items-center justify-between gap-1.5">
+            <div className="flex items-center gap-2 min-w-0">
               <div
                 aria-hidden="true"
-                className="w-8 h-8 rounded-full bg-white/[0.09] backdrop-blur-md border border-slate-200/30 shadow-[inset_0_1px_1px_rgba(255,255,255,0.38)] flex items-center justify-center text-emerald-300 shrink-0"
+                className="w-7 h-7 rounded-full bg-white/[0.09] backdrop-blur-md border border-slate-200/30 shadow-[inset_0_1px_1px_rgba(255,255,255,0.38)] flex items-center justify-center text-emerald-300 shrink-0"
               >
-                <ShieldCheck size={15} strokeWidth={2.2} />
+                <ShieldCheck size={13} strokeWidth={2.2} />
               </div>
 
               <div className="min-w-0">
-                <span className="text-xs font-black tracking-tight text-white block whitespace-nowrap">
-                  کیف پول امانی میانجی
+                <span className="text-[11px] font-black tracking-tight text-white block whitespace-nowrap truncate">
+                  کیف پول امانی
                 </span>
-                <span className="text-[10px] font-medium text-slate-300/85 block whitespace-nowrap">
-                  تضمین امن کارفرما و مجری
+                <span className="text-[9.5px] font-medium text-slate-300/85 block whitespace-nowrap truncate">
+                  تضمین امن معامله
                 </span>
               </div>
             </div>
 
-            <div className="flex items-center gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
               <button
                 type="button"
                 onClick={() => setHideBalance((prev) => !prev)}
                 aria-label={hideBalance ? 'نمایش موجودی' : 'مخفی‌سازی موجودی'}
                 title={hideBalance ? 'نمایش موجودی' : 'مخفی‌سازی موجودی'}
-                className="w-7 h-7 rounded-lg bg-white/[0.07] hover:bg-white/[0.15] backdrop-blur-md border border-slate-200/20 text-slate-200 hover:text-white flex items-center justify-center transition-colors active:scale-95"
+                className="w-6 h-6 rounded-lg bg-white/[0.07] hover:bg-white/[0.15] backdrop-blur-md border border-slate-200/20 text-slate-200 hover:text-white flex items-center justify-center transition-colors active:scale-95"
               >
-                {hideBalance ? <Eye size={13} /> : <EyeOff size={13} />}
+                {hideBalance ? <Eye size={12} /> : <EyeOff size={12} />}
               </button>
               {onCardClick && (
                 <button
                   type="button"
                   onClick={onCardClick}
-                  className="h-7 px-2.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.15] backdrop-blur-md border border-slate-200/20 text-[11px] font-bold text-slate-200 hover:text-white flex items-center gap-0.5 transition-colors whitespace-nowrap active:scale-95"
+                  className="h-6 px-2 rounded-lg bg-white/[0.07] hover:bg-white/[0.15] backdrop-blur-md border border-slate-200/20 text-[10px] font-bold text-slate-200 hover:text-white flex items-center gap-0.5 transition-colors whitespace-nowrap active:scale-95"
                 >
-                  <span>گردش حساب</span>
-                  <ChevronLeft size={12} />
+                  <span>گردش</span>
+                  <ChevronLeft size={11} />
                 </button>
               )}
             </div>
           </div>
 
           {/* Center Hero Balance: Guaranteed Single Line */}
-          <div className="mt-3.5">
-            <span className="text-[10.5px] font-semibold text-slate-400 block whitespace-nowrap">
-              موجودی آزاد و قابل برداشت
+          <div className="mt-2.5">
+            <span className="text-[10px] font-semibold text-slate-400 block whitespace-nowrap">
+              موجودی قابل برداشت
             </span>
-            <div className="mt-1 flex items-baseline gap-1.5 flex-nowrap overflow-x-auto scrollbar-hide">
+            <div className="mt-0.5 flex items-baseline gap-1 flex-nowrap overflow-x-auto scrollbar-hide">
               <span className={`${heroSizeClass} font-black text-white tabular-nums tracking-tight leading-none whitespace-nowrap drop-shadow-[0_2px_10px_rgba(0,0,0,0.35)]`}>
                 {hideBalance ? '••••••••' : formattedAvailable}
               </span>
-              <span className="text-[11px] font-bold text-emerald-300/95 whitespace-nowrap shrink-0">تومان</span>
+              <span className="text-[10px] font-bold text-emerald-300/95 whitespace-nowrap shrink-0">تومان</span>
             </div>
           </div>
 
           {/* Clear Unboxed Breakdown Grid: Each Balance On Its Own Single Line */}
-          <div className="mt-3 pt-3 border-t border-white/15 grid grid-cols-2 gap-2.5">
-            <div className="rounded-xl bg-white/[0.05] border border-white/10 px-3 py-2 min-w-0">
-              <span className="text-[10px] text-slate-300/80 font-medium block whitespace-nowrap">
-                کل موجودی کیف پول
+          <div className="mt-2.5 pt-2.5 border-t border-white/15 grid grid-cols-2 gap-1.5">
+            <div className="rounded-xl bg-white/[0.05] border border-white/10 px-2 py-1.5 min-w-0">
+              <span className="text-[9.5px] text-slate-300/80 font-medium block whitespace-nowrap">
+                کل موجودی
               </span>
               <div className="mt-0.5 flex items-baseline gap-1 flex-nowrap">
                 <span className={`${subNumClass} font-black text-white tabular-nums whitespace-nowrap`}>
                   {hideBalance ? '••••' : formattedTotal}
                 </span>
-                <span className="text-[9.5px] font-bold text-slate-300/80 whitespace-nowrap shrink-0">تومان</span>
+                <span className="text-[9px] font-bold text-slate-300/80 whitespace-nowrap shrink-0">ت</span>
               </div>
             </div>
 
-            <div className="rounded-xl bg-white/[0.05] border border-white/10 px-3 py-2 min-w-0">
-              <span className="text-[10px] text-slate-300/80 font-medium block whitespace-nowrap">
-                در ضمانت قراردادها
+            <div className="rounded-xl bg-white/[0.05] border border-white/10 px-2 py-1.5 min-w-0">
+              <span className="text-[9.5px] text-slate-300/80 font-medium block whitespace-nowrap">
+                در ضمانت
               </span>
               <div className="mt-0.5 flex items-baseline gap-1 flex-nowrap">
                 <span className={`${subNumClass} font-black text-emerald-300 tabular-nums whitespace-nowrap`}>
                   {hideBalance ? '••••' : formattedLocked}
                 </span>
-                <span className="text-[9.5px] font-bold text-emerald-300/75 whitespace-nowrap shrink-0">تومان</span>
+                <span className="text-[9px] font-bold text-emerald-300/75 whitespace-nowrap shrink-0">ت</span>
               </div>
             </div>
 
             {pendingWithdrawTotal > 0 && (
-              <div className="col-span-2 rounded-xl bg-amber-400/10 border border-amber-300/25 px-3 py-1.5 flex items-center justify-between gap-2">
-                <span className="text-[10.5px] text-amber-200/90 font-semibold whitespace-nowrap">
-                  مبلغ رزروشده در صف برداشت
+              <div className="col-span-2 rounded-xl bg-amber-400/10 border border-amber-300/25 px-2.5 py-1 flex items-center justify-between gap-2">
+                <span className="text-[10px] text-amber-200/90 font-semibold whitespace-nowrap">
+                  در صف برداشت
                 </span>
                 <div className="flex items-baseline gap-1 flex-nowrap">
                   <span className={`${subNumClass} font-black text-amber-200 tabular-nums whitespace-nowrap`}>
                     {hideBalance ? '••••' : formattedPending}
                   </span>
-                  <span className="text-[9.5px] font-bold text-amber-200/80 whitespace-nowrap shrink-0">تومان</span>
+                  <span className="text-[9px] font-bold text-amber-200/80 whitespace-nowrap shrink-0">تومان</span>
                 </div>
               </div>
             )}
           </div>
 
           {/* High-End Glass Action Buttons */}
-          <div className="grid grid-cols-2 gap-2 mt-3.5" onClick={(e) => e.stopPropagation()}>
+          <div className="grid grid-cols-2 gap-1.5 mt-2.5" onClick={(e) => e.stopPropagation()}>
             <button
               type="button"
               onClick={onDeposit}
-              className="group/btn h-9 px-3 rounded-[9px] bg-gradient-to-r from-emerald-400/28 via-emerald-500/24 to-teal-400/26 hover:from-emerald-400/40 hover:via-emerald-500/34 hover:to-teal-400/38 backdrop-blur-xl border border-emerald-300/40 text-white font-black text-xs flex items-center justify-center gap-1.5 shadow-[0_6px_20px_-4px_rgba(16,185,129,0.40),inset_0_1px_1px_rgba(255,255,255,0.45)] transition-all active:scale-[0.96] whitespace-nowrap"
+              className="group/btn h-8 px-2.5 rounded-[9px] bg-gradient-to-r from-emerald-400/28 via-emerald-500/24 to-teal-400/26 hover:from-emerald-400/40 hover:via-emerald-500/34 hover:to-teal-400/38 backdrop-blur-xl border border-emerald-300/40 text-white font-black text-[11px] flex items-center justify-center gap-1 shadow-[0_6px_20px_-4px_rgba(16,185,129,0.40),inset_0_1px_1px_rgba(255,255,255,0.45)] transition-all active:scale-[0.96] whitespace-nowrap"
             >
-              <span className="w-5 h-5 rounded-md bg-emerald-300/20 border border-emerald-200/30 flex items-center justify-center text-emerald-200 transition-transform group-hover/btn:scale-105">
-                <ArrowDownLeft size={13} strokeWidth={2.5} />
+              <span className="w-4 h-4 rounded-md bg-emerald-300/20 border border-emerald-200/30 flex items-center justify-center text-emerald-200 transition-transform group-hover/btn:scale-105">
+                <ArrowDownLeft size={11} strokeWidth={2.5} />
               </span>
               <span>واریز و شارژ</span>
             </button>
@@ -3498,10 +3499,10 @@ function EscrowBalanceCard({
             <button
               type="button"
               onClick={onWithdraw}
-              className="group/btn h-9 px-3 rounded-[9px] bg-white/[0.07] hover:bg-white/[0.14] backdrop-blur-xl border border-slate-200/20 text-slate-100 hover:text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.24)] transition-all active:scale-[0.96] whitespace-nowrap"
+              className="group/btn h-8 px-2.5 rounded-[9px] bg-white/[0.07] hover:bg-white/[0.14] backdrop-blur-xl border border-slate-200/20 text-slate-100 hover:text-white font-bold text-[11px] flex items-center justify-center gap-1 shadow-[inset_0_1px_0_rgba(255,255,255,0.24)] transition-all active:scale-[0.96] whitespace-nowrap"
             >
-              <span className="w-5 h-5 rounded-md bg-white/[0.10] border border-slate-200/15 flex items-center justify-center transition-transform group-hover/btn:translate-x-0.5 group-hover/btn:-translate-y-0.5">
-                <ArrowUpRight size={13} strokeWidth={2.3} />
+              <span className="w-4 h-4 rounded-md bg-white/[0.10] border border-slate-200/15 flex items-center justify-center transition-transform group-hover/btn:translate-x-0.5 group-hover/btn:-translate-y-0.5">
+                <ArrowUpRight size={11} strokeWidth={2.3} />
               </span>
               <span>برداشت وجه</span>
             </button>
@@ -4014,9 +4015,8 @@ function DealDetailView({
   const [submittingReview, setSubmittingReview] = useState(false);
   const [receiptModalOpen, setReceiptModalOpen] = useState(false);
   const [receiptAmountInput, setReceiptAmountInput] = useState('');
-  const [receiptTransferTime, setReceiptTransferTime] = useState('');
+  const [dealReceiptMode, setDealReceiptMode] = useState<'image' | 'text'>('image');
   const [receiptSourceCard, setReceiptSourceCard] = useState('');
-  const [receiptRefCode, setReceiptRefCode] = useState('');
   const [receiptNote, setReceiptNote] = useState('');
   const [receiptSlipUrl, setReceiptSlipUrl] = useState('');
   const [uploadingReceiptSlip, setUploadingReceiptSlip] = useState(false);
@@ -4854,9 +4854,7 @@ function DealDetailView({
                 <button
                   type="button"
                   onClick={() => {
-                    const now = new Date();
                     setReceiptAmountInput(String(employerPayable));
-                    setReceiptTransferTime(`${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`);
                     setReceiptModalOpen(true);
                   }}
                   className="w-full h-10 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black flex items-center justify-center gap-2 transition-all active:scale-95"
@@ -4992,9 +4990,7 @@ function DealDetailView({
               <button
                 type="button"
                 onClick={() => {
-                  const now = new Date();
                   setReceiptAmountInput(String(employerPayable));
-                  setReceiptTransferTime(`${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`);
                   setReceiptModalOpen(true);
                 }}
                 className="w-full h-12 bg-emerald-600 hover:bg-emerald-700 text-white rounded-2xl font-black text-xs flex items-center justify-center gap-2.5 transition-all active:scale-95"
@@ -5305,7 +5301,7 @@ function DealDetailView({
                 <div>
                   <h3 className="text-sm font-black text-slate-900 dark:text-white">پرداخت کارت‌به‌کارت معامله</h3>
                   <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
-                    شماره مرجع اختیاری است؛ تایید فیش بر اساس ساعت و مبلغ واریز انجام می‌شود.
+                    مبلغ واریزی را وارد کنید و رسید تصویری یا متنی را ارسال نمایید.
                   </p>
                 </div>
                 <button
@@ -5357,107 +5353,145 @@ function DealDetailView({
                 </div>
               )}
 
-              <div className="grid grid-cols-2 gap-2.5">
-                <div className="space-y-1">
-                  <label className="text-[10px] font-black text-slate-500 dark:text-slate-300 block">مبلغ واریزی (تومان)</label>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    dir="ltr"
-                    value={receiptAmountInput}
-                    onChange={(e) => setReceiptAmountInput(normalizeDigits(e.target.value).replace(/[^0-9]/g, ''))}
-                    className="input-refined !h-11 text-center font-sans tabular-nums text-[13px]"
-                  />
+              <div className="space-y-1">
+                <label className="text-[10px] font-black text-slate-500 dark:text-slate-300 block">مبلغ واریزی (تومان)</label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  dir="ltr"
+                  placeholder="مثلاً: 500000"
+                  value={receiptAmountInput}
+                  onChange={(e) => setReceiptAmountInput(normalizeDigits(e.target.value).replace(/[^0-9]/g, ''))}
+                  className="input-refined !h-11 text-center font-sans tabular-nums text-[13px]"
+                />
+              </div>
+
+              <div className="space-y-2.5">
+                <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-slate-100 dark:bg-[#0e1420] border border-slate-200 dark:border-white/[0.08]">
+                  <button
+                    type="button"
+                    onClick={() => setDealReceiptMode('image')}
+                    className={`h-9 rounded-xl text-[11px] font-black transition-all flex items-center justify-center gap-1.5 ${
+                      dealReceiptMode === 'image'
+                        ? 'bg-blue-600 text-white shadow-sm'
+                        : 'text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    <ImageIcon size={13} />
+                    رسید تصویری
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDealReceiptMode('text')}
+                    className={`h-9 rounded-xl text-[11px] font-black transition-all flex items-center justify-center gap-1.5 ${
+                      dealReceiptMode === 'text'
+                        ? 'bg-blue-600 text-white shadow-sm'
+                        : 'text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    <FileText size={13} />
+                    رسید متنی
+                  </button>
                 </div>
-                <div className="space-y-1">
-                  <label className="text-[10px] font-black text-slate-500 dark:text-slate-300 block">ساعت واریز (مهم)</label>
-                  <input
-                    type="text"
-                    dir="ltr"
-                    placeholder="مثال: 14:35"
-                    value={receiptTransferTime}
-                    onChange={(e) => setReceiptTransferTime(e.target.value)}
-                    className="input-refined !h-11 text-center font-sans tabular-nums text-[13px]"
-                  />
-                </div>
+
+                {dealReceiptMode === 'text' && (
+                  <div className="space-y-1.5">
+                    <span className="text-[10px] font-bold text-slate-500 dark:text-slate-300 block px-1">
+                      متن رسید یا پیامک بانکی واریز:
+                    </span>
+                    <textarea
+                      rows={3}
+                      value={receiptNote}
+                      onChange={(e) => setReceiptNote(e.target.value)}
+                      placeholder="متن پیامک بانکی یا توضیحات رسید واریز را اینجا بنویسید..."
+                      className="w-full p-3 rounded-2xl bg-slate-50 dark:bg-[#0e1420] border border-slate-200 dark:border-white/[0.08] font-sans text-[13px] font-medium text-slate-900 dark:text-white outline-none focus:border-blue-500 resize-none leading-relaxed"
+                    />
+                  </div>
+                )}
+
+                {dealReceiptMode === 'image' && (
+                  <>
+                    <input
+                      ref={receiptFileInputRef}
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        setUploadingReceiptSlip(true);
+                        try {
+                          const url = await uploadMediaFile(file, file.name || 'deal-receipt.webp');
+                          setReceiptSlipUrl(url);
+                          notify('تصویر فیش با موفقیت بارگذاری شد', 'success');
+                        } catch (err: any) {
+                          notify(err?.message || 'خطا در آپلود تصویر فیش', 'error');
+                        } finally {
+                          setUploadingReceiptSlip(false);
+                        }
+                      }}
+                    />
+                    {receiptSlipUrl ? (
+                      <div className="p-2.5 rounded-2xl bg-slate-50 dark:bg-[#18202e] border border-slate-200 dark:border-white/[0.08] flex items-center justify-between gap-2">
+                        <img src={receiptSlipUrl} alt="تصویر فیش" className="w-14 h-10 rounded-xl object-cover shrink-0" />
+                        <span className="text-[11px] font-bold text-emerald-500 flex-1">
+                          {uploadingReceiptSlip ? 'در حال تغییر فیش...' : 'تصویر فیش پیوست شد'}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={uploadingReceiptSlip}
+                          onClick={() => receiptFileInputRef.current?.click()}
+                          className="h-8 px-2.5 rounded-lg bg-blue-500/10 text-blue-600 dark:text-blue-400 text-[10px] font-black shrink-0 disabled:opacity-50"
+                        >
+                          تغییر فیش
+                        </button>
+                        <button
+                          type="button"
+                          disabled={uploadingReceiptSlip}
+                          onClick={() => setReceiptSlipUrl('')}
+                          className="w-8 h-8 rounded-lg bg-rose-500/10 text-rose-500 flex items-center justify-center shrink-0 disabled:opacity-50"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={uploadingReceiptSlip}
+                        onClick={() => receiptFileInputRef.current?.click()}
+                        className="w-full h-14 rounded-2xl border border-dashed border-blue-400/50 dark:border-blue-400/35 bg-blue-500/5 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-2 hover:border-blue-500 transition-colors"
+                      >
+                        <ImageIcon size={16} className="text-blue-500" />
+                        {uploadingReceiptSlip ? 'در حال فشرده‌سازی و آپلود...' : 'انتخاب و ارسال تصویر فیش واریزی'}
+                      </button>
+                    )}
+                  </>
+                )}
               </div>
 
               <div className="space-y-1">
-                <label className="text-[10px] font-bold text-slate-500 dark:text-slate-300 block">شماره کارت مبدأ (اختیاری)</label>
+                <label className="text-[10px] font-bold text-slate-500 dark:text-slate-300 block">شماره کارت مبدأ (اختیاری — برای تطبیق سریع‌تر فیش)</label>
                 <input
                   type="text"
                   dir="ltr"
-                  placeholder="۱۶ رقم یا ۴ رقم آخر کارت"
+                  placeholder="۱۶ رقم یا ۴ رقم آخر کارت مبدأ (اختیاری)"
                   value={receiptSourceCard}
                   onChange={(e) => setReceiptSourceCard(formatCardInputLive(e.target.value).slice(0, 19))}
                   className="input-refined !h-10 text-center font-sans tabular-nums text-[13px]"
                 />
               </div>
 
-              <div className="space-y-1">
-                <label className="text-[10px] font-bold text-slate-500 dark:text-slate-300 block">کد پیگیری / شماره مرجع (اختیاری)</label>
-                <input
-                  type="text"
-                  dir="ltr"
-                  placeholder="نیازی نیست — اختیاری"
-                  value={receiptRefCode}
-                  onChange={(e) => setReceiptRefCode(e.target.value)}
-                  className="input-refined !h-10 text-center font-sans tabular-nums text-[13px]"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <label className="text-[10px] font-bold text-slate-500 dark:text-slate-300 block">توضیحات یا متن پیامک بانکی (اختیاری)</label>
-                <textarea
-                  rows={2}
-                  value={receiptNote}
-                  onChange={(e) => setReceiptNote(e.target.value)}
-                  placeholder="مثلاً: واریز از بانک ملت، ساعت ۱۴:۳۵..."
-                  className="w-full p-3 rounded-2xl bg-slate-50 dark:bg-[#0e1420] border border-slate-200 dark:border-white/[0.08] font-sans text-[13px] text-slate-900 dark:text-white outline-none focus:border-blue-500 resize-none"
-                />
-              </div>
-
-              <input
-                ref={receiptFileInputRef}
-                type="file"
-                accept="image/*"
-                className="hidden"
-                onChange={async (e) => {
-                  const file = e.target.files?.[0];
-                  if (!file) return;
-                  setUploadingReceiptSlip(true);
-                  try {
-                    const url = await uploadMediaFile(file, file.name || 'deal-receipt.webp');
-                    setReceiptSlipUrl(url);
-                    notify('تصویر فیش با موفقیت بارگذاری شد', 'success');
-                  } catch (err: any) {
-                    notify(err?.message || 'خطا در آپلود تصویر فیش', 'error');
-                  } finally {
-                    setUploadingReceiptSlip(false);
-                  }
-                }}
-              />
               <button
                 type="button"
-                disabled={uploadingReceiptSlip}
-                onClick={() => receiptFileInputRef.current?.click()}
-                className="w-full h-10 rounded-xl border border-dashed border-slate-300 dark:border-white/20 text-[11px] font-black text-slate-700 dark:text-slate-200 flex items-center justify-center gap-2 hover:bg-slate-50 dark:hover:bg-white/5"
-              >
-                <ImageIcon size={15} />
-                {uploadingReceiptSlip
-                  ? 'در حال بارگذاری...'
-                  : receiptSlipUrl
-                  ? 'تصویر فیش بارگذاری شد (تغییر تصویر)'
-                  : 'آپلود تصویر فیش (اختیاری)'}
-              </button>
-
-              <button
-                type="button"
-                disabled={submittingReceipt}
+                disabled={submittingReceipt || uploadingReceiptSlip || (receiptNote.trim().length < 3 && !receiptSlipUrl)}
                 onClick={async () => {
                   const amt = Math.floor(Number(receiptAmountInput || employerPayable));
                   if (!Number.isFinite(amt) || amt < 10000) {
                     notify('مبلغ واریزی باید حداقل ۱۰,۰۰۰ تومان باشد', 'error');
+                    return;
+                  }
+                  if (receiptNote.trim().length < 3 && !receiptSlipUrl) {
+                    notify('لطفاً تصویر فیش یا متن رسید را وارد کنید', 'error');
                     return;
                   }
                   setSubmittingReceipt(true);
@@ -5468,9 +5502,7 @@ function DealDetailView({
                         method: 'POST',
                         body: JSON.stringify({
                           amount: amt,
-                          transfer_time: receiptTransferTime.trim() || undefined,
                           source_card: receiptSourceCard.trim() ? normalizeDigits(receiptSourceCard).replace(/[^0-9]/g, '') : undefined,
-                          ref_code: receiptRefCode.trim() || undefined,
                           receipt_text: receiptNote.trim() || undefined,
                           slip_image_url: receiptSlipUrl || undefined,
                         }),
@@ -5481,8 +5513,8 @@ function DealDetailView({
                       localStorage.setItem('selected_contract', JSON.stringify(res.deal));
                       onDealUpdated?.(res.deal);
                       setReceiptModalOpen(false);
+                      setDealReceiptMode('image');
                       setReceiptSourceCard('');
-                      setReceiptRefCode('');
                       setReceiptNote('');
                       setReceiptSlipUrl('');
                       notify('فیش پرداخت معامله ثبت و برای تایید ارسال شد', 'success');
@@ -5840,6 +5872,7 @@ function DisputeView({ user, setView, refresh, notify }: any) {
   const [evidence, setEvidence] = useState<any[]>([]);
   const [resolution, setResolution] = useState<any>(null);
   const [appeal, setAppeal] = useState<any>(null);
+  const [chatConsent, setChatConsent] = useState<LegalChatConsent | null>(null);
   const [appealReason, setAppealReason] = useState('');
   const [appealAttachmentUrl, setAppealAttachmentUrl] = useState('');
   const [appealUploading, setAppealUploading] = useState(false);
@@ -5861,7 +5894,14 @@ function DisputeView({ user, setView, refresh, notify }: any) {
     if (c?.appeal) setAppeal(c.appeal);
 
     let cancelled = false;
-    apiFetch<{ success: boolean; contract?: any; evidence?: any[]; resolution?: any; appeal?: any }>(
+    apiFetch<{
+      success: boolean;
+      contract?: any;
+      evidence?: any[];
+      resolution?: any;
+      appeal?: any;
+      chat_consent?: LegalChatConsent | null;
+    }>(
       `/api/disputes/${encodeURIComponent(c.contract_id)}`
     )
       .then((res) => {
@@ -5877,6 +5917,9 @@ function DisputeView({ user, setView, refresh, notify }: any) {
           }
           if (res.appeal || res.contract?.appeal) {
             setAppeal(res.appeal || res.contract?.appeal);
+          }
+          if (res.chat_consent) {
+            setChatConsent(res.chat_consent);
           }
         }
       })
@@ -5894,6 +5937,9 @@ function DisputeView({ user, setView, refresh, notify }: any) {
       }
       if (payload?.appeal) {
         setAppeal(payload.appeal);
+      }
+      if (payload?.chat_consent) {
+        setChatConsent(payload.chat_consent);
       }
       if (payload?.contract) {
         setContract(payload.contract);
@@ -6369,6 +6415,20 @@ function DisputeView({ user, setView, refresh, notify }: any) {
         </div>
       </div>
 
+      {/* Legal Dual-Consent Chat Inspection Panel */}
+      <LegalChatConsentPanel
+        contract={contract}
+        user={user}
+        chatConsent={chatConsent}
+        canArbitrate={canArbitrate}
+        isBuyer={isUserDealBuyer(contract, user)}
+        isSeller={isUserDealSeller(contract, user)}
+        isClosedWithoutAppeal={Boolean(resolution && !appeal)}
+        onConsentUpdated={(next) => setChatConsent(next)}
+        notify={notify}
+        formatDateTimeFa={formatDateTimeFa}
+      />
+
       {/* Arbitrator Panel */}
       {canArbitrate && isDisputedStatus(contract.status) && (
         <div className="p-6 md:p-8 bg-white dark:bg-[#131924] border border-amber-400/50 rounded-3xl space-y-6 shadow-xl dark:shadow-[0_8px_24px_-8px_rgba(0,0,0,0.45)] relative overflow-hidden">
@@ -6380,7 +6440,7 @@ function DisputeView({ user, setView, refresh, notify }: any) {
           </div>
 
           <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-            داور محترم، پس از بررسی کامل شواهد و گفتگوهای طرفین، می‌توانید نسبت به تخصیص وجه معامله اقدام کنید. این تصمیم قطعی و غیرقابل بازگشت است.
+            داور محترم، پس از بررسی کامل شواهد و مستندات{chatConsent?.status === 'granted' ? ' و گفتگوهای دارای مجوز دوطرفه' : ' (دسترسی به چت‌ها منوط به امضای رضایت‌نامه هر دو طرف است)'}، می‌توانید نسبت به تخصیص وجه معامله اقدام کنید. این تصمیم قطعی و غیرقابل بازگشت است.
           </p>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -7005,10 +7065,7 @@ function WalletView({ user, setUser, notify, platformLimits, initialAction, onCo
   const [amountInput, setAmountInput] = useState('');
   const [refInput, setRefInput] = useState('');
   const [receiptText, setReceiptText] = useState('');
-  const [transferTimeInput, setTransferTimeInput] = useState(() => {
-    const now = new Date();
-    return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-  });
+  const [depositReceiptMode, setDepositReceiptMode] = useState<'image' | 'text'>('image');
   const [sourceCardInput, setSourceCardInput] = useState('');
   const [saveCardOnWithdraw, setSaveCardOnWithdraw] = useState(true);
   const [slipImageUrl, setSlipImageUrl] = useState('');
@@ -7342,6 +7399,10 @@ function WalletView({ user, setUser, notify, platformLimits, initialAction, onCo
     let normalizedDest = refInput.trim();
     const cleanReceiptText = receiptText.trim();
     if (modalMode === 'deposit') {
+      if (cleanReceiptText.length < 3 && !slipImageUrl) {
+        notify('لطفاً تصویر فیش واریزی را پیوست کنید یا متن رسید را بنویسید', 'error');
+        return;
+      }
       if (sourceCardInput.trim() && sourceCardValidation && !sourceCardValidation.valid) {
         notify(sourceCardValidation.error || 'شماره کارت مبدأ معتبر نیست', 'error');
         return;
@@ -7374,7 +7435,6 @@ function WalletView({ user, setUser, notify, platformLimits, initialAction, onCo
           amount: amt,
           ref_code: modalMode === 'withdraw' ? normalizedDest : undefined,
           receipt_text: modalMode === 'deposit' && cleanReceiptText ? cleanReceiptText : undefined,
-          transfer_time: modalMode === 'deposit' && transferTimeInput.trim() ? transferTimeInput.trim() : undefined,
           card_id: matchedCard?.id,
           holder_name: matchedCard?.holder_name || user?.full_name || undefined,
           save_card: modalMode === 'withdraw' && isWithdrawDestNew && saveCardOnWithdraw,
@@ -8109,7 +8169,7 @@ function WalletView({ user, setUser, notify, platformLimits, initialAction, onCo
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-300 mt-1">
                   {modalMode === 'deposit'
-                    ? 'شماره مرجع اجباری نیست؛ مبلغ و ساعت واریز را وارد کنید تا تایید شود'
+                    ? 'مبلغ را وارد کنید و سپس رسید تصویری یا متنی خود را ارسال نمایید'
                     : `حداکثر قابل برداشت: ${availableBalance.toLocaleString()} تومان`}
                 </p>
               </div>
@@ -8248,31 +8308,47 @@ function WalletView({ user, setUser, notify, platformLimits, initialAction, onCo
                 )}
                 {modalMode === 'deposit' && (
                   <div className="space-y-2.5">
-                    <div className="space-y-1">
-                      <span className="text-[10px] font-black text-slate-600 dark:text-slate-300 block px-1">
-                        ساعت واریز (برای تطبیق سریع — بدون نیاز به کد پیگیری):
-                      </span>
-                      <input
-                        type="text"
-                        dir="ltr"
-                        placeholder="مثلاً 14:35"
-                        value={transferTimeInput}
-                        onChange={(e) => setTransferTimeInput(e.target.value)}
-                        className="input-refined text-center font-sans tabular-nums text-[13px]"
-                      />
+                    <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-slate-100 dark:bg-[#0e1420] border border-slate-200 dark:border-white/[0.08]">
+                      <button
+                        type="button"
+                        onClick={() => setDepositReceiptMode('image')}
+                        className={`h-9 rounded-xl text-[11px] font-black transition-all flex items-center justify-center gap-1.5 ${
+                          depositReceiptMode === 'image'
+                            ? 'bg-blue-600 text-white shadow-sm'
+                            : 'text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        <ImageIcon size={13} />
+                        رسید تصویری
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDepositReceiptMode('text')}
+                        className={`h-9 rounded-xl text-[11px] font-black transition-all flex items-center justify-center gap-1.5 ${
+                          depositReceiptMode === 'text'
+                            ? 'bg-blue-600 text-white shadow-sm'
+                            : 'text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        <FileText size={13} />
+                        رسید متنی
+                      </button>
                     </div>
-                    <div className="space-y-1.5">
-                      <span className="text-[10px] font-bold text-slate-500 dark:text-slate-300 block px-1">
-                        توضیحات یا متن پیامک بانکی (اختیاری):
-                      </span>
-                      <textarea
-                        rows={2}
-                        value={receiptText}
-                        onChange={(e) => setReceiptText(e.target.value)}
-                        placeholder="مثلاً: انتقال از کارت ملت، ساعت ۱۴:۳۵ (شماره مرجع اختیاری است)"
-                        className="w-full p-3 rounded-2xl bg-slate-50 dark:bg-[#0e1420] border border-slate-200 dark:border-white/[0.08] font-sans text-[13px] font-medium text-slate-900 dark:text-white outline-none focus:border-blue-500 resize-none leading-relaxed"
-                      />
-                    </div>
+
+                    {depositReceiptMode === 'text' && (
+                      <div className="space-y-1.5">
+                        <span className="text-[10px] font-bold text-slate-500 dark:text-slate-300 block px-1">
+                          متن رسید یا پیامک بانکی واریز:
+                        </span>
+                        <textarea
+                          rows={3}
+                          value={receiptText}
+                          onChange={(e) => setReceiptText(e.target.value)}
+                          placeholder="متن پیامک بانکی یا توضیحات رسید واریز را اینجا بنویسید..."
+                          className="w-full p-3 rounded-2xl bg-slate-50 dark:bg-[#0e1420] border border-slate-200 dark:border-white/[0.08] font-sans text-[13px] font-medium text-slate-900 dark:text-white outline-none focus:border-blue-500 resize-none leading-relaxed"
+                        />
+                      </div>
+                    )}
                   </div>
                 )}
                 {modalMode === 'withdraw' && payoutCheck && (
@@ -8344,46 +8420,50 @@ function WalletView({ user, setUser, notify, platformLimits, initialAction, onCo
                         </p>
                       )}
                     </div>
-                    <input
-                      ref={slipFileInputRef}
-                      type="file"
-                      accept="image/*"
-                      onChange={handleSlipUpload}
-                      className="hidden"
-                    />
-                    {slipImageUrl ? (
-                      <div className="p-2.5 rounded-2xl bg-slate-50 dark:bg-[#18202e] border border-slate-200 dark:border-white/[0.08] flex items-center justify-between gap-2">
-                        <img src={slipImageUrl} alt="تصویر فیش" className="w-14 h-10 rounded-xl object-cover shrink-0" />
-                        <span className="text-[11px] font-bold text-emerald-500 flex-1">
-                          {uploadingSlip ? 'در حال تغییر فیش...' : 'تصویر فیش پیوست شد'}
-                        </span>
-                        <button
-                          type="button"
-                          disabled={uploadingSlip}
-                          onClick={() => slipFileInputRef.current?.click()}
-                          className="h-8 px-2.5 rounded-lg bg-blue-500/10 text-blue-600 dark:text-blue-400 text-[10px] font-black shrink-0 disabled:opacity-50"
-                        >
-                          تغییر فیش
-                        </button>
-                        <button
-                          type="button"
-                          disabled={uploadingSlip}
-                          onClick={() => setSlipImageUrl('')}
-                          className="w-8 h-8 rounded-lg bg-rose-500/10 text-rose-500 flex items-center justify-center shrink-0 disabled:opacity-50"
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={uploadingSlip}
-                        onClick={() => slipFileInputRef.current?.click()}
-                        className="w-full h-11 rounded-2xl border border-dashed border-slate-300 dark:border-white/[0.08] bg-slate-50 dark:bg-[#18202e] text-xs font-bold text-slate-600 dark:text-slate-200 flex items-center justify-center gap-2 hover:border-blue-500 transition-colors"
-                      >
-                        <ImageIcon size={15} />
-                        {uploadingSlip ? 'در حال فشرده‌سازی و آپلود...' : 'پیوست تصویر فیش واریزی (در صورت نبود متن الزامی)'}
-                      </button>
+                    {depositReceiptMode === 'image' && (
+                      <>
+                        <input
+                          ref={slipFileInputRef}
+                          type="file"
+                          accept="image/*"
+                          onChange={handleSlipUpload}
+                          className="hidden"
+                        />
+                        {slipImageUrl ? (
+                          <div className="p-2.5 rounded-2xl bg-slate-50 dark:bg-[#18202e] border border-slate-200 dark:border-white/[0.08] flex items-center justify-between gap-2">
+                            <img src={slipImageUrl} alt="تصویر فیش" className="w-14 h-10 rounded-xl object-cover shrink-0" />
+                            <span className="text-[11px] font-bold text-emerald-500 flex-1">
+                              {uploadingSlip ? 'در حال تغییر فیش...' : 'تصویر فیش پیوست شد'}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={uploadingSlip}
+                              onClick={() => slipFileInputRef.current?.click()}
+                              className="h-8 px-2.5 rounded-lg bg-blue-500/10 text-blue-600 dark:text-blue-400 text-[10px] font-black shrink-0 disabled:opacity-50"
+                            >
+                              تغییر فیش
+                            </button>
+                            <button
+                              type="button"
+                              disabled={uploadingSlip}
+                              onClick={() => setSlipImageUrl('')}
+                              className="w-8 h-8 rounded-lg bg-rose-500/10 text-rose-500 flex items-center justify-center shrink-0 disabled:opacity-50"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={uploadingSlip}
+                            onClick={() => slipFileInputRef.current?.click()}
+                            className="w-full h-14 rounded-2xl border border-dashed border-blue-400/50 dark:border-blue-400/35 bg-blue-500/5 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-2 hover:border-blue-500 transition-colors"
+                          >
+                            <ImageIcon size={16} className="text-blue-500" />
+                            {uploadingSlip ? 'در حال فشرده‌سازی و آپلود...' : 'انتخاب و ارسال تصویر فیش واریزی'}
+                          </button>
+                        )}
+                      </>
                     )}
                   </div>
                 )}

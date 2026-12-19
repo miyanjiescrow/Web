@@ -9896,12 +9896,13 @@ async function bootstrap() {
   ): Promise<boolean> => {
     if (!actor?.id || !chatId) return false;
     const uid = String(actor.id);
-    const isAdminActor = actor.role === 'owner' || actor.role === 'admin';
-    if (isAdminActor) return true;
+    const isAdminActor = isStaffRole(actor.role);
 
     if (scope === 'contract') {
       const deal = await getDealByContractId(chatId);
       if (!deal) return false;
+      // Legal privacy gate: admins/arbitrators cannot read deal chats without dual signed consent
+      // (served exclusively through the audited /api/disputes/:contractId/consented-chats endpoint).
       return isUserDealBuyer(deal, actor) || isUserDealSeller(deal, actor) || isUserDealCreator(deal, actor);
     }
 
@@ -9915,6 +9916,9 @@ async function bootstrap() {
           memoryDirectChats.set(chatId, room);
         }
       }
+    }
+    if (isAdminActor && (room?.is_support || chatId.startsWith('support_'))) {
+      return actor.role === 'owner' || actor.role === 'admin' || hasAdminPermission(actor, 'manage_support');
     }
     if (room && Array.isArray(room.participants)) {
       return room.participants.map((p: any) => String(p)).includes(uid);
@@ -13215,8 +13219,190 @@ async function bootstrap() {
     }
   });
 
-  // --- Dispute Evidence & Atomic Arbitration Verdict ---
-  const memoryDisputes = new Map<string, { evidence: any[]; resolution?: any; appeal?: any }>();
+  // --- Dispute Evidence, Legal Chat-Access Consent & Atomic Arbitration Verdict ---
+  const memoryDisputes = new Map<string, { evidence: any[]; resolution?: any; appeal?: any; chat_consent?: any }>();
+
+  const DISPUTE_CHAT_CONSENT_VERSION = 'v1.0';
+  const DISPUTE_CHAT_CONSENT_TERMS =
+    'اینجانب با اراده آزاد و آگاهی کامل، به داور رسمی و مجاز پلتفرم میانجی اجازه می‌دهم صرفاً به منظور بررسی مستندات این پرونده داوری و صدور رأی عادلانه، تاریخچه گفتگوهای مشخص‌شده در محدوده زیر را به‌صورت فقط‌خواندنی (Read-Only) مشاهده نماید. هر بار مشاهده گفتگوها با نام داور، تاریخ و ساعت در گزارش شفاف حقوقی هر دو طرف ثبت می‌شود و این مجوز تا پیش از صدور رأی نهایی توسط هر یک از طرفین قابل لغو است.';
+
+  const maskPhoneForConsent = (raw: any): string | null => {
+    const s = String(raw || '').replace(/[^0-9]/g, '');
+    if (s.length < 7) return null;
+    return `${s.slice(0, 4)}***${s.slice(-3)}`;
+  };
+
+  const maskNationalIdForConsent = (raw: any): string | null => {
+    const s = String(raw || '').replace(/[^0-9]/g, '');
+    if (s.length < 6) return null;
+    return `${s.slice(0, 3)}****${s.slice(-2)}`;
+  };
+
+  const resolveDisputeDirectRoomId = (deal: any): string | null => {
+    const b = String(deal?.buyer_id ?? '').trim();
+    const s = String(deal?.seller_id ?? '').trim();
+    if (!b || !s || b === s || isPendingPartyId(b) || isPendingPartyId(s)) return null;
+    return buildDirectRoomId(b, s, false);
+  };
+
+  const computeEffectiveConsentScope = (consent: any): 'both' | 'contract_only' | null => {
+    if (!consent || consent.status !== 'granted') return null;
+    const bSig = consent.buyer_signature;
+    const sSig = consent.seller_signature;
+    if (!bSig?.signature_hash || !sSig?.signature_hash) return null;
+    const bScope = bSig.consent_scope === 'both' ? 'both' : 'contract_only';
+    const sScope = sSig.consent_scope === 'both' ? 'both' : 'contract_only';
+    return bScope === 'both' && sScope === 'both' ? 'both' : 'contract_only';
+  };
+
+  const normalizeConsentRecord = (raw: any, deal: any) => {
+    const directChatId = resolveDisputeDirectRoomId(deal);
+    const buyerSig = raw?.buyer_signature?.signature_hash ? raw.buyer_signature : null;
+    const sellerSig = raw?.seller_signature?.signature_hash ? raw.seller_signature : null;
+    const statusRaw = String(raw?.status || 'none');
+    let status: 'none' | 'partial' | 'granted' | 'revoked' = 'none';
+    if (statusRaw === 'revoked') {
+      status = 'revoked';
+    } else if (buyerSig && sellerSig) {
+      status = 'granted';
+    } else if (buyerSig || sellerSig) {
+      status = 'partial';
+    }
+    const base = {
+      status,
+      effective_scope: null as 'both' | 'contract_only' | null,
+      legal_terms_version: String(raw?.legal_terms_version || DISPUTE_CHAT_CONSENT_VERSION),
+      legal_terms_text: String(raw?.legal_terms_text || DISPUTE_CHAT_CONSENT_TERMS),
+      direct_chat_id: directChatId,
+      has_direct_room_candidate: Boolean(directChatId),
+      requested_at: raw?.requested_at || null,
+      requested_by_id: raw?.requested_by_id || null,
+      requested_by_name: raw?.requested_by_name || null,
+      buyer_signature: buyerSig,
+      seller_signature: sellerSig,
+      granted_at: status === 'granted' ? raw?.granted_at || null : null,
+      revoked_at: status === 'revoked' ? raw?.revoked_at || null : null,
+      revoked_by_id: status === 'revoked' ? raw?.revoked_by_id || null : null,
+      revoked_by_name: status === 'revoked' ? raw?.revoked_by_name || null : null,
+      revoked_by_role: status === 'revoked' ? raw?.revoked_by_role || null : null,
+      revoke_reason: status === 'revoked' ? raw?.revoke_reason || null : null,
+      access_logs: Array.isArray(raw?.access_logs) ? raw.access_logs.slice(-50) : [],
+    };
+    base.effective_scope = computeEffectiveConsentScope(base);
+    return base;
+  };
+
+  const loadDisputeRecordMerged = async (cid: string, deal?: any) => {
+    let record: { evidence: any[]; resolution?: any; appeal?: any; chat_consent?: any } =
+      memoryDisputes.get(cid) || { evidence: [] };
+    const firestore = getDb();
+    if (firestore) {
+      try {
+        const snap = await firestore.collection('dispute_records').doc(cid).get();
+        if (snap.exists) {
+          const d = snap.data() || {};
+          record = {
+            evidence: Array.isArray(d.evidence) ? d.evidence : record.evidence,
+            resolution: d.resolution || record.resolution,
+            appeal: d.appeal || record.appeal,
+            chat_consent: d.chat_consent || record.chat_consent,
+          };
+          memoryDisputes.set(cid, record);
+        }
+      } catch {}
+    }
+    return {
+      ...record,
+      chat_consent: deal ? normalizeConsentRecord(record.chat_consent, deal) : record.chat_consent || null,
+    };
+  };
+
+  const saveDisputeChatConsent = async (cid: string, nextConsent: any) => {
+    const cur = memoryDisputes.get(cid) || { evidence: [] };
+    const updated = { ...cur, chat_consent: nextConsent };
+    memoryDisputes.set(cid, updated);
+    const firestore = getDb();
+    if (firestore) {
+      await firestore
+        .collection('dispute_records')
+        .doc(cid)
+        .set({ chat_consent: nextConsent, updated_at: new Date().toISOString() }, { merge: true })
+        .catch(() => {});
+    }
+    return updated;
+  };
+
+  const loadRoomMessagesForArbitration = async (scope: 'contract' | 'direct', chatId: string, deal: any) => {
+    const memMap = scope === 'contract' ? memoryContractMessages : memoryDirectMessages;
+    const merged = new Map<string, any>();
+    (memMap.get(chatId) || []).forEach((m) => merged.set(String(m.id), m));
+
+    const firestore = getDb();
+    if (firestore) {
+      const mapSnap = (snap: FirebaseFirestore.QuerySnapshot) => {
+        snap.docs.forEach((doc) => {
+          const d = doc.data() || {};
+          merged.set(doc.id, {
+            id: doc.id,
+            sender_id: d.sender_id,
+            text: d.message_text ?? d.text ?? '',
+            type: d.message_type ?? d.type ?? 'text',
+            attachment_url: d.attachment_url || null,
+            edited_at: d.edited_at || null,
+            is_system: Boolean(d.is_system),
+            created_at: d.created_at?.toDate?.()?.toISOString?.() || d.created_at || new Date().toISOString(),
+          });
+        });
+      };
+      try {
+        if (scope === 'contract') {
+          const snap = await firestore.collection('contract_messages').where('contract_id', '==', chatId).limit(300).get();
+          mapSnap(snap);
+        } else {
+          const [snapByChat, snapByRoom] = await Promise.all([
+            firestore.collection('direct_messages').where('chat_id', '==', chatId).limit(300).get(),
+            firestore.collection('direct_messages').where('room_id', '==', chatId).limit(300).get(),
+          ]);
+          mapSnap(snapByChat);
+          mapSnap(snapByRoom);
+        }
+      } catch {}
+    }
+
+    const buyerId = String(deal?.buyer_id ?? '');
+    const sellerId = String(deal?.seller_id ?? '');
+    return Array.from(merged.values())
+      .map((m) => {
+        const sid = String(m.sender_id ?? '');
+        const sender_role = m.is_system
+          ? 'system'
+          : sid && sid === buyerId
+          ? 'buyer'
+          : sid && sid === sellerId
+          ? 'seller'
+          : 'other';
+        return {
+          id: String(m.id),
+          sender_id: sid,
+          sender_role,
+          sender_label:
+            sender_role === 'system'
+              ? 'سیستم'
+              : sender_role === 'buyer'
+              ? String(deal?.buyer_name || 'کارفرما')
+              : sender_role === 'seller'
+              ? String(deal?.seller_name || 'مجری')
+              : 'کاربر',
+          text: String(m.text ?? ''),
+          type: String(m.type ?? 'text'),
+          attachment_url: typeof m.attachment_url === 'string' ? m.attachment_url : null,
+          edited_at: m.edited_at || null,
+          is_system: Boolean(m.is_system),
+          created_at: String(m.created_at || new Date().toISOString()),
+        };
+      })
+      .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+  };
 
   app.get('/api/disputes/:contractId', async (req, res) => {
     const authResult = await authenticateActor(req);
@@ -13229,28 +13415,12 @@ async function bootstrap() {
       if (!deal) {
         return res.status(404).json({ success: false, error: 'قرارداد یافت نشد.' });
       }
-      const uid = String(authResult.actor.id);
-      const isAdminActor = authResult.actor.role === 'owner' || authResult.actor.role === 'admin';
-      if (!isAdminActor && !isUserDealBuyer(deal, authResult.actor) && !isUserDealSeller(deal, authResult.actor)) {
+      const isArbitrator = isStaffRole(authResult.actor.role) && hasAdminPermission(authResult.actor, 'manage_disputes');
+      if (!isArbitrator && !isUserDealBuyer(deal, authResult.actor) && !isUserDealSeller(deal, authResult.actor)) {
         return res.status(403).json({ success: false, error: 'دسترسی به این پرونده داوری مجاز نیست.' });
       }
 
-      let record: any = memoryDisputes.get(cid) || { evidence: [] };
-      const firestore = getDb();
-      if (firestore) {
-        try {
-          const snap = await firestore.collection('dispute_records').doc(cid).get();
-          if (snap.exists) {
-            const d = snap.data() || {};
-            record = {
-              evidence: Array.isArray(d.evidence) ? d.evidence : record.evidence,
-              resolution: d.resolution || record.resolution,
-              appeal: d.appeal || record.appeal,
-            };
-            memoryDisputes.set(cid, record);
-          }
-        } catch {}
-      }
+      const record = await loadDisputeRecordMerged(cid, deal);
 
       res.json({
         success: true,
@@ -13258,9 +13428,435 @@ async function bootstrap() {
         evidence: record.evidence,
         resolution: record.resolution || null,
         appeal: record.appeal || deal.appeal || null,
+        chat_consent: record.chat_consent,
       });
     } catch (err: any) {
       res.status(500).json({ success: false, error: err?.message || 'خطا در دریافت پرونده داوری' });
+    }
+  });
+
+  app.post('/api/disputes/:contractId/chat-consent/request', async (req, res) => {
+    const authResult = await authenticateActor(req);
+    if ('error' in authResult) {
+      return res.status(authResult.status).json({ success: false, error: authResult.error });
+    }
+    try {
+      const actor = authResult.actor;
+      const uid = String(actor.id);
+      if (!checkBucketLimit(disputeActionRateMap, `consent_req:${uid}`, 10, 60 * 60 * 1000)) {
+        return res.status(429).json({ success: false, error: 'تعداد درخواست‌های رضایت‌نامه بیش از حد مجاز است.' });
+      }
+      const cid = String(req.params.contractId || '').trim();
+      const deal = await getDealByContractId(cid);
+      if (!deal) return res.status(404).json({ success: false, error: 'قرارداد یافت نشد.' });
+
+      const isArbitrator = isStaffRole(actor.role) && hasAdminPermission(actor, 'manage_disputes');
+      const isBuyer = isUserDealBuyer(deal, actor);
+      const isSeller = isUserDealSeller(deal, actor);
+      if (!isArbitrator && !isBuyer && !isSeller) {
+        return res.status(403).json({ success: false, error: 'شما مجاز به ارسال درخواست رضایت‌نامه در این پرونده نیستید.' });
+      }
+
+      const record = await loadDisputeRecordMerged(cid, deal);
+      const curConsent = record.chat_consent || normalizeConsentRecord(null, deal);
+      if (curConsent.status === 'granted') {
+        return res.json({ success: true, chat_consent: curConsent });
+      }
+
+      const nowIso = new Date().toISOString();
+      const nextConsent = normalizeConsentRecord(
+        {
+          ...curConsent,
+          requested_at: nowIso,
+          requested_by_id: uid,
+          requested_by_name: String(actor.full_name || (isArbitrator ? 'داور میانجی' : 'کاربر')),
+          legal_terms_version: DISPUTE_CHAT_CONSENT_VERSION,
+          legal_terms_text: DISPUTE_CHAT_CONSENT_TERMS,
+        },
+        deal
+      );
+
+      await saveDisputeChatConsent(cid, nextConsent);
+      await recordAuditLog(
+        actor,
+        'dispute_chat_consent_requested',
+        `درخواست رسمی امضای رضایت‌نامه مشاهده چت‌های پرونده ${cid} ارسال شد.`,
+        { type: 'dispute', id: cid }
+      );
+
+      const buyerId = String(deal.buyer_id ?? '');
+      const sellerId = String(deal.seller_id ?? '');
+      const targets = [buyerId, sellerId].filter((id) => id && !isPendingPartyId(id) && id !== uid);
+      for (const tid of targets) {
+        void pushUserNotification(
+          tid,
+          `درخواست رضایت‌نامه بررسی چت‌ها (${cid})`,
+          'برای بررسی عادلانه‌تر پرونده داوری، لطفاً متن رضایت‌نامه قانونی مشاهده چت‌ها را بررسی و در صورت موافقت امضا کنید.',
+          `📜 <b>درخواست رضایت‌نامه قانونی مشاهده چت‌ها</b>\nپرونده: <b>${cid}</b>\nدرخواست‌کننده: ${nextConsent.requested_by_name}\nتا زمانی که هر دو طرف امضا نکنند، داور به گفتگوها دسترسی نخواهد داشت.`,
+          {
+            kind: 'deal',
+            contract_id: cid,
+            url: `/?view=dispute&contract_id=${cid}`,
+            tag: `mianji-consent-req-${cid}-${Date.now()}`,
+          }
+        );
+      }
+      if (buyerId) wsBroadcastUser(buyerId, 'dispute:updated', { contractId: cid, chat_consent: nextConsent });
+      if (sellerId) wsBroadcastUser(sellerId, 'dispute:updated', { contractId: cid, chat_consent: nextConsent });
+
+      res.json({ success: true, chat_consent: nextConsent });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err?.message || 'خطا در ارسال درخواست رضایت‌نامه' });
+    }
+  });
+
+  app.post('/api/disputes/:contractId/chat-consent/sign', async (req, res) => {
+    const authResult = await authenticateActor(req);
+    if ('error' in authResult) {
+      return res.status(authResult.status).json({ success: false, error: authResult.error });
+    }
+    try {
+      const actor = authResult.actor;
+      const uid = String(actor.id);
+      if (!checkBucketLimit(disputeActionRateMap, `consent_sign:${uid}`, 15, 60 * 60 * 1000)) {
+        return res.status(429).json({ success: false, error: 'تعداد تلاش‌های ثبت امضا بیش از حد مجاز است.' });
+      }
+      const cid = String(req.params.contractId || '').trim();
+      const deal = await getDealByContractId(cid);
+      if (!deal) return res.status(404).json({ success: false, error: 'قرارداد یافت نشد.' });
+
+      const isBuyer = isUserDealBuyer(deal, actor);
+      const isSeller = isUserDealSeller(deal, actor);
+      if (!isBuyer && !isSeller) {
+        return res.status(403).json({
+          success: false,
+          error: 'فقط کارفرما و مجری این معامله می‌توانند رضایت‌نامه مشاهده چت‌ها را امضا کنند.',
+        });
+      }
+
+      const record = await loadDisputeRecordMerged(cid, deal);
+      if (record.resolution && !record.appeal) {
+        return res.status(400).json({ success: false, error: 'این پرونده داوری مختومه شده و رأی نهایی صادر شده است.' });
+      }
+
+      if (req.body?.accepted_terms !== true) {
+        return res.status(400).json({ success: false, error: 'تایید و مطالعه متن قانونی رضایت‌نامه الزامی است.' });
+      }
+
+      const requestedScope: 'both' | 'contract_only' =
+        req.body?.scope === 'contract_only' ? 'contract_only' : 'both';
+
+      const sigImageRaw = typeof req.body?.signature_image_data === 'string' ? req.body.signature_image_data.trim() : '';
+      if (!sigImageRaw.startsWith('data:image/png;base64,') || sigImageRaw.length < 200 || sigImageRaw.length > 160000) {
+        return res.status(400).json({
+          success: false,
+          error: 'لطفاً امضای خود را داخل کادر امضا رسم کنید (حجم تصویر نامعتبر است).',
+        });
+      }
+
+      const signerName = String(req.body?.signer_full_name || actor.full_name || '').trim().slice(0, 120);
+      if (signerName.length < 2) {
+        return res.status(400).json({ success: false, error: 'وارد کردن نام و نام خانوادگی امضاکننده الزامی است.' });
+      }
+
+      const role: 'buyer' | 'seller' = isBuyer ? 'buyer' : 'seller';
+      const nowIso = new Date().toISOString();
+      const forwardedFor = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+      const ipMasked = maskIpAddress(forwardedFor || req.ip);
+
+      const sigImgDigest = crypto.createHash('sha256').update(sigImageRaw).digest('hex');
+      const termsDigest = crypto.createHash('sha256').update(DISPUTE_CHAT_CONSENT_TERMS).digest('hex');
+      const signatureHash = crypto
+        .createHash('sha256')
+        .update(
+          `${cid}|${uid}|${role}|${requestedScope}|${DISPUTE_CHAT_CONSENT_VERSION}|${nowIso}|${sigImgDigest}|${termsDigest}`
+        )
+        .digest('hex');
+
+      const sigEntry = {
+        user_id: uid,
+        full_name: signerName,
+        national_id_masked: maskNationalIdForConsent(actor.national_id),
+        phone_masked: maskPhoneForConsent(actor.phone_number),
+        signed_at: nowIso,
+        client_ip: ipMasked || null,
+        verification_method: 'canvas_signature_and_declaration',
+        signature_image_data: sigImageRaw,
+        signature_hash: signatureHash,
+        consent_scope: requestedScope,
+        legal_terms_version: DISPUTE_CHAT_CONSENT_VERSION,
+      };
+
+      const curConsent = record.chat_consent || normalizeConsentRecord(null, deal);
+      const wasRevoked = curConsent.status === 'revoked';
+      const nextRaw = {
+        ...curConsent,
+        status: 'pending_recalc',
+        buyer_signature: role === 'buyer' ? sigEntry : wasRevoked ? null : curConsent.buyer_signature,
+        seller_signature: role === 'seller' ? sigEntry : wasRevoked ? null : curConsent.seller_signature,
+        revoked_at: null,
+        revoked_by_id: null,
+        revoked_by_name: null,
+        revoked_by_role: null,
+        revoke_reason: null,
+        legal_terms_version: DISPUTE_CHAT_CONSENT_VERSION,
+        legal_terms_text: DISPUTE_CHAT_CONSENT_TERMS,
+      };
+      if (nextRaw.buyer_signature && nextRaw.seller_signature) {
+        nextRaw.status = 'granted';
+        nextRaw.granted_at = nowIso;
+      } else {
+        nextRaw.status = 'partial';
+        nextRaw.granted_at = null;
+      }
+
+      const nextConsent = normalizeConsentRecord(nextRaw, deal);
+      await saveDisputeChatConsent(cid, nextConsent);
+
+      // Save verifiable copy in contract_signatures collection as well
+      const firestore = getDb();
+      if (firestore) {
+        const sigDocId = `chat_consent_${cid}_${role}_${uid}`;
+        await firestore
+          .collection('contract_signatures')
+          .doc(sigDocId)
+          .set(
+            {
+              id: sigDocId,
+              contract_id: cid,
+              purpose: 'dispute_chat_inspection_consent',
+              user_id: uid,
+              full_name: signerName,
+              role,
+              consent_scope: requestedScope,
+              legal_terms_version: DISPUTE_CHAT_CONSENT_VERSION,
+              signed_at: nowIso,
+              client_ip: ipMasked || null,
+              signature_hash: signatureHash,
+              status: 'signed',
+            },
+            { merge: true }
+          )
+          .catch(() => {});
+      }
+
+      await recordAuditLog(
+        actor,
+        nextConsent.status === 'granted' ? 'dispute_chat_consent_granted' : 'dispute_chat_consent_signed',
+        `${role === 'buyer' ? 'کارفرما' : 'مجری'} (${signerName}) رضایت‌نامه مشاهده چت‌های پرونده ${cid} را با محدوده «${requestedScope === 'both' ? 'چت معامله و چت مستقیم' : 'فقط چت معامله'}» امضا کرد. کد هش: ${signatureHash.slice(0, 12)}`,
+        { type: 'dispute', id: cid }
+      );
+
+      const buyerId = String(deal.buyer_id ?? '');
+      const sellerId = String(deal.seller_id ?? '');
+      const otherPartyId = isBuyer ? sellerId : buyerId;
+      if (otherPartyId && !isPendingPartyId(otherPartyId)) {
+        const notifTitle =
+          nextConsent.status === 'granted'
+            ? `مجوز قانونی بررسی چت‌ها فعال شد (${cid})`
+            : `رضایت‌نامه بررسی چت‌ها امضا شد (${cid})`;
+        const notifText =
+          nextConsent.status === 'granted'
+            ? `هر دو طرف رضایت‌نامه را امضا کردند. محدوده مجاز برای داور: ${nextConsent.effective_scope === 'both' ? 'چت معامله و چت مستقیم' : 'فقط چت معامله'}.`
+            : `${signerName} رضایت‌نامه بررسی چت‌ها را امضا کرد. برای فعال شدن دسترسی داور، امضای شما نیز لازم است.`;
+        void pushUserNotification(
+          otherPartyId,
+          notifTitle,
+          notifText,
+          `✍️ <b>${notifTitle}</b>\n${notifText}`,
+          {
+            kind: 'deal',
+            contract_id: cid,
+            url: `/?view=dispute&contract_id=${cid}`,
+            tag: `mianji-consent-sign-${cid}-${Date.now()}`,
+          }
+        );
+      }
+      if (buyerId) wsBroadcastUser(buyerId, 'dispute:updated', { contractId: cid, chat_consent: nextConsent });
+      if (sellerId) wsBroadcastUser(sellerId, 'dispute:updated', { contractId: cid, chat_consent: nextConsent });
+
+      res.json({ success: true, chat_consent: nextConsent });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err?.message || 'خطا در ثبت امضای رضایت‌نامه' });
+    }
+  });
+
+  app.post('/api/disputes/:contractId/chat-consent/revoke', async (req, res) => {
+    const authResult = await authenticateActor(req);
+    if ('error' in authResult) {
+      return res.status(authResult.status).json({ success: false, error: authResult.error });
+    }
+    try {
+      const actor = authResult.actor;
+      const uid = String(actor.id);
+      const cid = String(req.params.contractId || '').trim();
+      const deal = await getDealByContractId(cid);
+      if (!deal) return res.status(404).json({ success: false, error: 'قرارداد یافت نشد.' });
+
+      const isBuyer = isUserDealBuyer(deal, actor);
+      const isSeller = isUserDealSeller(deal, actor);
+      if (!isBuyer && !isSeller) {
+        return res.status(403).json({ success: false, error: 'فقط طرفین معامله می‌توانند رضایت‌نامه خود را لغو کنند.' });
+      }
+
+      const record = await loadDisputeRecordMerged(cid, deal);
+      if (record.resolution && !record.appeal) {
+        return res.status(400).json({ success: false, error: 'پس از صدور رأی نهایی امکان لغو رضایت‌نامه وجود ندارد.' });
+      }
+
+      const role: 'buyer' | 'seller' = isBuyer ? 'buyer' : 'seller';
+      const nowIso = new Date().toISOString();
+      const reason = String(req.body?.reason || '').trim().slice(0, 400) || null;
+      const curConsent = record.chat_consent || normalizeConsentRecord(null, deal);
+
+      const nextConsent = normalizeConsentRecord(
+        {
+          ...curConsent,
+          status: 'revoked',
+          effective_scope: null,
+          granted_at: null,
+          revoked_at: nowIso,
+          revoked_by_id: uid,
+          revoked_by_name: String(actor.full_name || (role === 'buyer' ? 'کارفرما' : 'مجری')),
+          revoked_by_role: role,
+          revoke_reason: reason,
+        },
+        deal
+      );
+
+      await saveDisputeChatConsent(cid, nextConsent);
+      await recordAuditLog(
+        actor,
+        'dispute_chat_consent_revoked',
+        `${role === 'buyer' ? 'کارفرما' : 'مجری'} رضایت‌نامه مشاهده چت‌های پرونده ${cid} را لغو کرد${reason ? `: ${reason}` : '.'}`,
+        { type: 'dispute', id: cid }
+      );
+
+      const buyerId = String(deal.buyer_id ?? '');
+      const sellerId = String(deal.seller_id ?? '');
+      const otherPartyId = isBuyer ? sellerId : buyerId;
+      if (otherPartyId && !isPendingPartyId(otherPartyId)) {
+        void pushUserNotification(
+          otherPartyId,
+          `لغو رضایت‌نامه بررسی چت‌ها (${cid})`,
+          `${nextConsent.revoked_by_name} رضایت‌نامه مشاهده چت‌ها را لغو کرد؛ دسترسی داور بلافاصله قطع شد.`,
+          `🚫 <b>لغو رضایت‌نامه مشاهده چت‌ها</b>\nپرونده: <b>${cid}</b>\nلغوکننده: ${nextConsent.revoked_by_name}`,
+          {
+            kind: 'deal',
+            contract_id: cid,
+            url: `/?view=dispute&contract_id=${cid}`,
+            tag: `mianji-consent-revoke-${cid}-${Date.now()}`,
+          }
+        );
+      }
+      if (buyerId) wsBroadcastUser(buyerId, 'dispute:updated', { contractId: cid, chat_consent: nextConsent });
+      if (sellerId) wsBroadcastUser(sellerId, 'dispute:updated', { contractId: cid, chat_consent: nextConsent });
+
+      res.json({ success: true, chat_consent: nextConsent });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err?.message || 'خطا در لغو رضایت‌نامه' });
+    }
+  });
+
+  app.get('/api/disputes/:contractId/consented-chats', async (req, res) => {
+    const authResult = await authenticateAdmin(req);
+    if ('error' in authResult) {
+      return res.status(authResult.status).json({ success: false, error: authResult.error });
+    }
+    const permCheck = ensureAdminPermission(authResult.actor, 'manage_disputes');
+    if (!permCheck.ok) {
+      return res.status(permCheck.status).json({ success: false, error: permCheck.error });
+    }
+    try {
+      const arbitrator = authResult.actor;
+      const cid = String(req.params.contractId || '').trim();
+      const deal = await getDealByContractId(cid);
+      if (!deal) return res.status(404).json({ success: false, error: 'قرارداد یافت نشد.' });
+
+      const record = await loadDisputeRecordMerged(cid, deal);
+      const consent = record.chat_consent;
+      const effectiveScope = computeEffectiveConsentScope(consent);
+
+      if (!consent || consent.status !== 'granted' || !effectiveScope) {
+        return res.status(403).json({
+          success: false,
+          error:
+            consent?.status === 'revoked'
+              ? 'رضایت‌نامه مشاهده چت‌ها توسط یکی از طرفین لغو شده است.'
+              : 'دسترسی داور به چت‌ها تنها پس از امضای قانونی هر دو طرف (کارفرما و مجری) امکان‌پذیر است.',
+        });
+      }
+
+      const contractMessages = await loadRoomMessagesForArbitration('contract', cid, deal);
+      const directRoomId = effectiveScope === 'both' ? resolveDisputeDirectRoomId(deal) : null;
+      const directMessages = directRoomId ? await loadRoomMessagesForArbitration('direct', directRoomId, deal) : [];
+
+      const nowIso = new Date().toISOString();
+      const forwardedFor = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+      const ipMasked = maskIpAddress(forwardedFor || req.ip);
+
+      const logEntry = {
+        id: `acc_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+        arbitrator_id: String(arbitrator.id),
+        arbitrator_name: String(arbitrator.full_name || 'داور میانجی'),
+        arbitrator_role: String(arbitrator.role || 'admin'),
+        scope: effectiveScope,
+        accessed_at: nowIso,
+        client_ip: ipMasked || null,
+        message_counts: {
+          contract: contractMessages.length,
+          direct: directMessages.length,
+        },
+      };
+
+      const nextConsent = normalizeConsentRecord(
+        {
+          ...consent,
+          access_logs: [...(Array.isArray(consent.access_logs) ? consent.access_logs : []), logEntry].slice(-50),
+        },
+        deal
+      );
+      await saveDisputeChatConsent(cid, nextConsent);
+
+      await recordAuditLog(
+        arbitrator,
+        'dispute_consented_chats_viewed',
+        `داور (${logEntry.arbitrator_name}) با استناد به رضایت‌نامه دوطرفه امضاشده، چت‌های پرونده ${cid} (${effectiveScope === 'both' ? 'معامله + مستقیم' : 'فقط معامله'}) را مشاهده کرد.`,
+        { type: 'dispute', id: cid }
+      );
+
+      const buyerId = String(deal.buyer_id ?? '');
+      const sellerId = String(deal.seller_id ?? '');
+      if (buyerId) wsBroadcastUser(buyerId, 'dispute:updated', { contractId: cid, chat_consent: nextConsent });
+      if (sellerId) wsBroadcastUser(sellerId, 'dispute:updated', { contractId: cid, chat_consent: nextConsent });
+
+      res.json({
+        success: true,
+        contract_id: cid,
+        effective_scope: effectiveScope,
+        direct_chat_id: directRoomId,
+        legal_terms_version: consent.legal_terms_version,
+        signatures: {
+          buyer: {
+            full_name: consent.buyer_signature?.full_name,
+            signed_at: consent.buyer_signature?.signed_at,
+            signature_hash: consent.buyer_signature?.signature_hash,
+            consent_scope: consent.buyer_signature?.consent_scope,
+          },
+          seller: {
+            full_name: consent.seller_signature?.full_name,
+            signed_at: consent.seller_signature?.signed_at,
+            signature_hash: consent.seller_signature?.signature_hash,
+            consent_scope: consent.seller_signature?.consent_scope,
+          },
+        },
+        access_log: logEntry,
+        chat_consent: nextConsent,
+        contract_messages: contractMessages,
+        direct_messages: directMessages,
+      });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err?.message || 'خطا در دریافت چت‌های دارای مجوز' });
     }
   });
 
@@ -13278,7 +13874,7 @@ async function bootstrap() {
       const deal = await getDealByContractId(cid);
       if (!deal) return res.status(404).json({ success: false, error: 'قرارداد یافت نشد.' });
 
-      const isAdminActor = authResult.actor.role === 'owner' || authResult.actor.role === 'admin';
+      const isAdminActor = isStaffRole(authResult.actor.role) && hasAdminPermission(authResult.actor, 'manage_disputes');
       const isBuyer = isUserDealBuyer(deal, authResult.actor);
       const isSeller = isUserDealSeller(deal, authResult.actor);
       if (!isAdminActor && !isBuyer && !isSeller) {
@@ -13291,7 +13887,7 @@ async function bootstrap() {
         return res.status(400).json({ success: false, error: 'متن یا فایل مدرک الزامی است.' });
       }
 
-      const cur = memoryDisputes.get(cid) || { evidence: [] };
+      const cur = await loadDisputeRecordMerged(cid, deal);
       const item = {
         id: `ev_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
         sender_id: uid,
