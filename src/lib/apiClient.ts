@@ -33,7 +33,7 @@ export async function getAuthHeaders(includeJson = true): Promise<Record<string,
       const parsed = JSON.parse(savedUser);
       if (parsed?.id) {
         headers['x-preview-user-id'] = String(parsed.id);
-        if (parsed.role === 'owner' || parsed.role === 'admin') {
+        if (parsed.role === 'owner' || parsed.role === 'admin' || parsed.role === 'support') {
           headers['x-preview-admin-id'] = String(parsed.id);
         }
       }

@@ -41,6 +41,7 @@ export interface PlatformLimits {
   platform_fee_percent?: number;
   deposit_card_number?: string;
   deposit_card_holder?: string;
+  deposit_bank_name?: string;
   deposit_sheba?: string;
   deposit_note?: string;
 }
@@ -117,6 +118,7 @@ export default function AdminUserManager({
     platform_fee_percent: 2.5,
     deposit_card_number: '',
     deposit_card_holder: '',
+    deposit_bank_name: '',
     deposit_sheba: '',
     deposit_note: '',
   });
@@ -1221,6 +1223,22 @@ export default function AdminUserManager({
                       setLimitsForm((p) => ({
                         ...p,
                         deposit_card_holder: e.target.value,
+                      }))
+                    }
+                    className="input-refined !h-10 text-[14px]"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold text-slate-500 dark:text-slate-300">نام بانک مقصد (اختیاری)</label>
+                  <input
+                    type="text"
+                    maxLength={80}
+                    placeholder="مثلاً بانک ملی ایران"
+                    value={limitsForm.deposit_bank_name || ''}
+                    onChange={(e) =>
+                      setLimitsForm((p) => ({
+                        ...p,
+                        deposit_bank_name: e.target.value,
                       }))
                     }
                     className="input-refined !h-10 text-[14px]"

@@ -1532,10 +1532,63 @@ async function bootstrap() {
     if (typeof raw !== 'string') return undefined;
     const trimmed = raw.trim();
     if (!trimmed || trimmed.length > 2048) return undefined;
-    if (trimmed.startsWith('/api/media/') || /^https:\/\/[^\s]+$/i.test(trimmed)) {
+    if (
+      trimmed.startsWith('/api/media/') ||
+      trimmed.startsWith('/api/telegram/file/') ||
+      /^https:\/\/[^\s]+$/i.test(trimmed)
+    ) {
       return trimmed;
     }
     return undefined;
+  };
+
+  const extractSourceCardLast4 = (sourceCard?: unknown, explicitLast4?: unknown): string | undefined => {
+    if (explicitLast4 !== undefined && explicitLast4 !== null) {
+      const expDigits = normalizeDigits(String(explicitLast4)).replace(/[^0-9]/g, '');
+      if (expDigits.length >= 4) return expDigits.slice(-4);
+    }
+    if (sourceCard !== undefined && sourceCard !== null) {
+      const cardDigits = normalizeDigits(String(sourceCard)).replace(/[^0-9]/g, '');
+      if (cardDigits.length >= 4) return cardDigits.slice(-4);
+    }
+    return undefined;
+  };
+
+  const isTelegramFileIdToken = (raw?: unknown): string | undefined => {
+    if (typeof raw !== 'string') return undefined;
+    const trimmed = raw.trim();
+    if (/^[A-Za-z0-9_-]{8,220}$/.test(trimmed)) return trimmed;
+    return undefined;
+  };
+
+  const resolveReceiptPreviewUrl = (slipImageUrl?: unknown, fileId?: unknown): string | undefined => {
+    const safeUrl = isSafeReceiptImageUrl(slipImageUrl);
+    if (safeUrl) return safeUrl;
+    const safeFileUrl = isSafeReceiptImageUrl(fileId);
+    if (safeFileUrl) return safeFileUrl;
+    const tgFileId = isTelegramFileIdToken(fileId);
+    if (tgFileId) return `/api/telegram/file/${encodeURIComponent(tgFileId)}`;
+    return undefined;
+  };
+
+  const resolveBotToken = (): string =>
+    (process.env.TELEGRAM_BOT_TOKEN || process.env.BOT_TOKEN || '').trim();
+
+  const sendDirectTelegramReceiptNotice = async (telegramIdRaw: unknown, htmlText: string): Promise<boolean> => {
+    const tgId = String(telegramIdRaw || '').trim();
+    const token = resolveBotToken();
+    if (!token || !/^-?\d{4,20}$/.test(tgId)) return false;
+    try {
+      const r = await telegramBotRequest(token, 'sendMessage', {
+        chat_id: tgId,
+        text: htmlText,
+        parse_mode: 'HTML',
+        disable_web_page_preview: true,
+      }, 6000);
+      return Boolean(r.ok);
+    } catch {
+      return false;
+    }
   };
 
   const ensureAdminPermission = (
@@ -1559,6 +1612,7 @@ async function bootstrap() {
     platform_fee_percent: number;
     deposit_card_number?: string;
     deposit_card_holder?: string;
+    deposit_bank_name?: string;
     deposit_sheba?: string;
     deposit_note?: string;
   }
@@ -1572,6 +1626,7 @@ async function bootstrap() {
     platform_fee_percent: DEFAULT_PLATFORM_FEE_PERCENT,
     deposit_card_number: '',
     deposit_card_holder: '',
+    deposit_bank_name: '',
     deposit_sheba: '',
     deposit_note: '',
   };
@@ -1699,6 +1754,10 @@ async function bootstrap() {
             })(),
             deposit_card_number: typeof d.deposit_card_number === 'string' ? d.deposit_card_number : (globalLimits.deposit_card_number || ''),
             deposit_card_holder: typeof d.deposit_card_holder === 'string' ? d.deposit_card_holder : (globalLimits.deposit_card_holder || ''),
+            deposit_bank_name:
+              typeof d.deposit_bank_name === 'string' && d.deposit_bank_name.trim()
+                ? d.deposit_bank_name.trim()
+                : (detectIranianBankName(typeof d.deposit_card_number === 'string' ? d.deposit_card_number : globalLimits.deposit_card_number || '') || globalLimits.deposit_bank_name || ''),
             deposit_sheba: typeof d.deposit_sheba === 'string' ? d.deposit_sheba : (globalLimits.deposit_sheba || ''),
             deposit_note: typeof d.deposit_note === 'string' ? d.deposit_note : (globalLimits.deposit_note || ''),
           };
@@ -4272,7 +4331,8 @@ async function bootstrap() {
             balances = await adjustUserWalletAtomic(uid, amt, lockDelta, false);
           }
 
-          const safeSlipUrl = isSafeReceiptImageUrl(rawReceipt.slip_image_url || rawReceipt.file_id);
+          const safeSlipUrl = resolveReceiptPreviewUrl(rawReceipt.slip_image_url, rawReceipt.file_id);
+          const sourceCardLast4 = extractSourceCardLast4(rawReceipt.source_card, rawReceipt.source_card_last4);
           const entry = {
             ...rawReceipt,
             id: rid,
@@ -4282,6 +4342,7 @@ async function bootstrap() {
             status: nextStatus,
             source: rawReceipt.source || 'bot',
             ...(safeSlipUrl ? { slip_image_url: safeSlipUrl } : {}),
+            ...(sourceCardLast4 ? { source_card_last4: sourceCardLast4 } : {}),
             ...(rawReceipt.transfer_time ? { transfer_time: String(rawReceipt.transfer_time).trim().slice(0, 80) } : {}),
             updated_at: nowIso,
             created_at: rawReceipt.created_at || nowIso,
@@ -5037,6 +5098,9 @@ async function bootstrap() {
       const cleanHolder = typeof body.deposit_card_holder === 'string'
         ? body.deposit_card_holder.trim().slice(0, 80)
         : (globalLimits.deposit_card_holder || '');
+      const cleanBankName = typeof body.deposit_bank_name === 'string'
+        ? body.deposit_bank_name.trim().slice(0, 80) || detectIranianBankName(cleanCardNumber) || ''
+        : (globalLimits.deposit_bank_name || detectIranianBankName(cleanCardNumber) || '');
       const cleanNote = typeof body.deposit_note === 'string'
         ? body.deposit_note.trim().slice(0, 240)
         : (globalLimits.deposit_note || '');
@@ -5054,6 +5118,7 @@ async function bootstrap() {
         })(),
         deposit_card_number: cleanCardNumber,
         deposit_card_holder: cleanHolder,
+        deposit_bank_name: cleanBankName,
         deposit_sheba: cleanSheba,
         deposit_note: cleanNote,
       };
@@ -11109,9 +11174,11 @@ async function bootstrap() {
 
       const reqId = `slip_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       const nowIso = new Date().toISOString();
+      const sourceCardLast4 = extractSourceCardLast4(cleanSourceCard);
       const record: Record<string, any> = {
         id: reqId,
         user_id: uid,
+        ...(actor.telegram_id ? { telegram_id: String(actor.telegram_id) } : {}),
         user_name: actor.full_name || 'کاربر میانجی',
         phone: actor.phone_number || '',
         type: reqType,
@@ -11124,6 +11191,7 @@ async function bootstrap() {
         ...(resolvedBankName ? { bank_name: resolvedBankName } : {}),
         ...(resolvedHolderName ? { holder_name: resolvedHolderName } : {}),
         ...(cleanSourceCard ? { source_card: cleanSourceCard } : {}),
+        ...(sourceCardLast4 ? { source_card_last4: sourceCardLast4 } : {}),
         ...(sourceBankName ? { source_bank_name: sourceBankName } : {}),
         ...(cleanSlipUrl ? { slip_image_url: cleanSlipUrl } : {}),
         status: 'pending',
@@ -11270,19 +11338,29 @@ async function bootstrap() {
         return res.status(403).json({ success: false, error: 'تسویه درخواست برداشت نیازمند دسترسی بخش مالی است.' });
       }
       if (slip.status !== 'pending') {
-        return res.status(400).json({ success: false, error: 'این درخواست پیش‌تر بررسی شده است.' });
+        return res.status(409).json({ success: false, error: 'این درخواست قبلاً بررسی شده است.' });
       }
 
       const targetUid = String(slip.user_id);
       const targetUser = (await getUserById(targetUid)) || { wallet_balance: 0, escrow_locked_balance: 0 };
       const curWallet = Number(targetUser.wallet_balance || 0);
       const curLocked = Number(targetUser.escrow_locked_balance || 0);
-      const amt = Number(slip.amount || 0);
+      const rawOverrideAmt = req.body?.amount !== undefined && req.body?.amount !== null && String(req.body.amount).trim() !== ''
+        ? Math.round(Number(normalizeDigits(String(req.body.amount)).replace(/[^0-9]/g, '')))
+        : NaN;
+      const baseAmt = Math.max(0, Math.round(Number(slip.amount || 0)));
+      const amt = baseAmt === 0 && Number.isFinite(rawOverrideAmt) && rawOverrideAmt > 0
+        ? rawOverrideAmt
+        : baseAmt;
+      if (decision === 'approved' && (!Number.isFinite(amt) || amt <= 0)) {
+        return res.status(400).json({ success: false, error: 'لطفاً مبلغ واقعی واریزی (بیشتر از صفر) را وارد کنید.' });
+      }
 
       let nextWallet = curWallet;
       const decidedAt = new Date().toISOString();
       const updatedSlip = {
         ...slip,
+        amount: amt,
         status: decision,
         decided_by: String(authResult.actor.id),
         decided_by_name: authResult.actor.full_name || 'پشتیبان',
@@ -11291,26 +11369,66 @@ async function bootstrap() {
       };
 
       let txCommitted = false;
+      let txRecordedByRpc = false;
       if (supabaseState.ready && supabaseState.client && firestore) {
-        const liveSlipSnap = await firestore.collection('wallet_requests').doc(reqId).get().catch(() => null);
-        const liveSlipData = liveSlipSnap?.exists ? liveSlipSnap.data() : slip;
-        if (liveSlipData?.status && liveSlipData.status !== 'pending') {
-          return res.status(400).json({ success: false, error: 'این درخواست پیش‌تر بررسی شده است.' });
+        const sb = supabaseState.client;
+        // Atomic status claim: WHERE id = :id AND status = 'pending' prevents double-approval races
+        const { data: claimedRows, error: claimErr } = await sb
+          .from('wallet_requests')
+          .update({
+            status: decision,
+            amount: amt,
+            admin_id: String(authResult.actor.id),
+            data: updatedSlip,
+            updated_at: decidedAt,
+          })
+          .eq('id', reqId)
+          .eq('status', 'pending')
+          .select('id, status');
+        if (claimErr) {
+          throw new Error(claimErr.message || 'خطا در به‌روزرسانی اتمیک وضعیت درخواست');
         }
+        if (!Array.isArray(claimedRows) || claimedRows.length === 0) {
+          return res.status(409).json({ success: false, error: 'این درخواست قبلاً بررسی شده است.' });
+        }
+
         if (decision === 'approved') {
-          if (slip.type === 'deposit') {
-            const adj = await adjustUserWalletAtomic(targetUid, amt, 0, false);
-            nextWallet = adj.wallet_balance;
-          } else {
-            const available = Math.max(0, curWallet - curLocked);
-            if (amt > available) {
+          try {
+            if (slip.type === 'deposit') {
+              const adj = await adjustUserWalletAtomic(targetUid, amt, 0, false, {
+                txId: `wr_dep_${reqId}`,
+                txType: 'deposit',
+                title: slip.ref_code ? `تایید واریز فیش ${slip.ref_code}` : 'تایید واریز فیش بانکی',
+                contractId: reqId,
+              });
+              nextWallet = adj.wallet_balance;
+              txRecordedByRpc = true;
+            } else {
+              const available = Math.max(0, curWallet - curLocked);
+              if (amt > available) {
+                throw new Error('INSUFFICIENT_AVAILABLE');
+              }
+              const adj = await adjustUserWalletAtomic(targetUid, -amt, 0, false, {
+                txId: `wr_wd_${reqId}`,
+                txType: 'withdraw',
+                title: `تسویه برداشت ${slip.ref_code || slip.id}`,
+                contractId: reqId,
+              });
+              nextWallet = adj.wallet_balance;
+              txRecordedByRpc = true;
+            }
+          } catch (rpcErr: any) {
+            // Revert claim back to pending if balance mutation fails
+            await sb
+              .from('wallet_requests')
+              .update({ status: 'pending', data: { ...slip, status: 'pending' }, updated_at: new Date().toISOString() })
+              .eq('id', reqId);
+            if (rpcErr?.message === 'INSUFFICIENT_AVAILABLE') {
               return res.status(400).json({ success: false, error: 'موجودی قابل برداشت کاربر دیگر کافی نیست.' });
             }
-            const adj = await adjustUserWalletAtomic(targetUid, -amt, 0, false);
-            nextWallet = adj.wallet_balance;
+            throw rpcErr;
           }
         }
-        await firestore.collection('wallet_requests').doc(reqId).set(updatedSlip, { merge: true });
         lastFirestoreError = null;
         txCommitted = true;
       } else if (firestore) {
@@ -11382,7 +11500,7 @@ async function bootstrap() {
         }
       }
 
-      if (decision === 'approved') {
+      if (decision === 'approved' && !txRecordedByRpc) {
         await recordTransaction(firestore, {
           user_id: targetUid,
           contract_id: reqId,
@@ -11400,23 +11518,46 @@ async function bootstrap() {
 
       memoryWalletRequests.set(reqId, updatedSlip);
 
+      // Sync any linked pending_receipts record mirrored to this wallet_request
+      for (const [prId, pr] of memoryPendingReceipts.entries()) {
+        if (String(pr?.wallet_request_id || '') === reqId || prId === reqId) {
+          const syncedPr = {
+            ...pr,
+            status: decision,
+            amount: amt,
+            decided_by: String(authResult.actor.id),
+            decided_by_name: authResult.actor.full_name || 'پشتیبان',
+            decided_at: decidedAt,
+            ...(decision === 'rejected' && rejectReason ? { reject_reason: rejectReason } : {}),
+          };
+          memoryPendingReceipts.set(prId, syncedPr);
+          if (firestore) {
+            await firestore.collection('pending_receipts').doc(prId).set(syncedPr, { merge: true }).catch(() => {});
+          }
+        }
+      }
+
       const msgTitle = decision === 'approved' ? 'تراکنش مالی تایید شد' : 'درخواست مالی رد شد';
       const msgBody =
         decision === 'approved'
           ? `درخواست ${slip.type === 'deposit' ? 'افزایش موجودی' : 'برداشت'} به مبلغ ${amt.toLocaleString()} تومان تایید و در کیف پول اعمال شد.`
-          : `درخواست ${slip.type === 'deposit' ? 'افزایش موجودی' : 'برداشت'} به مبلغ ${amt.toLocaleString()} تومان توسط بخش مالی رد شد.`;
+          : `درخواست ${slip.type === 'deposit' ? 'افزایش موجودی' : 'برداشت'} به مبلغ ${amt.toLocaleString()} تومان توسط بخش مالی رد شد${rejectReason ? ` (دلیل: ${rejectReason})` : ''}.`;
+      const tgHtml = `💳 <b>${msgTitle}</b>\n\n${msgBody}`;
 
       void pushUserNotification(
         targetUid,
         msgTitle,
         msgBody,
-        `💳 <b>${msgTitle}</b>\n\n${msgBody}`,
+        tgHtml,
         {
           kind: 'wallet',
           url: '/?view=wallet',
           tag: `mianji-wallet-${reqId}`,
         }
       );
+      if (slip.telegram_id && String(targetUser?.telegram_id || '') !== String(slip.telegram_id)) {
+        void sendDirectTelegramReceiptNotice(slip.telegram_id, tgHtml);
+      }
 
       const balances = { wallet_balance: nextWallet, escrow_locked_balance: curLocked };
       wsBroadcastUser(targetUid, 'wallet:updated', { userId: targetUid, request: updatedSlip, balances });
@@ -12034,6 +12175,7 @@ async function bootstrap() {
 
       const nowIso = new Date().toISOString();
       const rid = `rcpt_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+      const sourceCardLast4 = extractSourceCardLast4(cleanSourceCard);
       const receipt: Record<string, any> = {
         id: rid,
         type: 'contract',
@@ -12041,6 +12183,7 @@ async function bootstrap() {
         contract_id: cid,
         contract_title: String(deal.title || cid),
         user_id: uid,
+        ...(actor.telegram_id ? { telegram_id: String(actor.telegram_id) } : {}),
         user_name: String(actor.full_name || 'خریدار میانجی'),
         phone: String(actor.phone_number || ''),
         amount: amt,
@@ -12052,6 +12195,7 @@ async function bootstrap() {
         ...(cleanNote ? { receipt_text: cleanNote, description: cleanNote } : {}),
         ...(cleanSlipUrl ? { slip_image_url: cleanSlipUrl, file_id: cleanSlipUrl } : {}),
         ...(cleanSourceCard ? { source_card: cleanSourceCard } : {}),
+        ...(sourceCardLast4 ? { source_card_last4: sourceCardLast4 } : {}),
         ...(sourceBankName ? { source_bank_name: sourceBankName } : {}),
         created_at: nowIso,
         updated_at: nowIso,
@@ -12118,6 +12262,144 @@ async function bootstrap() {
     }
   });
 
+  // Secure server-side proxy for Telegram receipt images — NEVER exposes TELEGRAM_BOT_TOKEN to client
+  app.get('/api/telegram/file/:fileId', async (req, res) => {
+    const authResult = await authenticateAdmin(req);
+    if ('error' in authResult) {
+      return res.status(authResult.status).json({ success: false, error: authResult.error });
+    }
+    if (!hasAnyAdminPermission(authResult.actor, ['manage_receipts', 'manage_finance'])) {
+      return res.status(403).json({
+        success: false,
+        error: 'شما مجوز مشاهده تصویر فیش‌های تلگرام را ندارید.',
+      });
+    }
+
+    const fileId = String(req.params.fileId || '').trim();
+    if (!/^[A-Za-z0-9_-]{8,220}$/.test(fileId)) {
+      return res.status(400).json({ success: false, error: 'شناسه فایل تلگرام نامعتبر است.' });
+    }
+
+    const botToken = resolveBotToken();
+    if (!botToken) {
+      return res.status(503).json({
+        success: false,
+        error: 'توکن ربات تلگرام (TELEGRAM_BOT_TOKEN) روی سرور تنظیم نشده است.',
+      });
+    }
+
+    try {
+      const infoRes = await telegramBotRequest(botToken, 'getFile', { file_id: fileId }, 6000);
+      const rawFilePath = String(infoRes?.json?.result?.file_path || '').trim();
+      if (!infoRes.ok || !rawFilePath) {
+        return res.status(404).json({ success: false, error: 'فایل تصویر در سرور تلگرام یافت نشد.' });
+      }
+      if (
+        rawFilePath.includes('..') ||
+        rawFilePath.includes('://') ||
+        rawFilePath.startsWith('/') ||
+        !/^[A-Za-z0-9_./-]+$/.test(rawFilePath)
+      ) {
+        return res.status(400).json({ success: false, error: 'مسیر فایل بازگشتی تلگرام نامعتبر است.' });
+      }
+
+      const allowedMime = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'application/pdf']);
+      const extMime = rawFilePath.toLowerCase().endsWith('.png')
+        ? 'image/png'
+        : rawFilePath.toLowerCase().endsWith('.webp')
+        ? 'image/webp'
+        : rawFilePath.toLowerCase().endsWith('.gif')
+        ? 'image/gif'
+        : rawFilePath.toLowerCase().endsWith('.pdf')
+        ? 'application/pdf'
+        : 'image/jpeg';
+
+      await new Promise<void>((resolve) => {
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve();
+        };
+
+        const tgReq = https.request(
+          {
+            hostname: 'api.telegram.org',
+            port: 443,
+            path: `/file/bot${botToken}/${rawFilePath}`,
+            method: 'GET',
+            family: 4,
+            agent: telegramIpv4Agent,
+          },
+          (tgRes) => {
+            if (!tgRes.statusCode || tgRes.statusCode < 200 || tgRes.statusCode >= 300) {
+              tgRes.resume();
+              if (!res.headersSent) {
+                res.status(502).json({ success: false, error: 'خطا در دریافت فایل از سرور تلگرام.' });
+              }
+              return done();
+            }
+
+            const upstreamType = String(tgRes.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+            const safeMime = allowedMime.has(upstreamType) ? upstreamType : extMime;
+            const maxBytes = 10 * 1024 * 1024;
+            let bytes = 0;
+
+            res.setHeader('Content-Type', safeMime);
+            res.setHeader('X-Content-Type-Options', 'nosniff');
+            res.setHeader('Cache-Control', 'private, max-age=300');
+
+            tgRes.on('data', (chunk: Buffer) => {
+              bytes += chunk.length;
+              if (bytes > maxBytes) {
+                tgRes.destroy();
+                if (!res.headersSent) {
+                  res.status(413).json({ success: false, error: 'حجم فایل بیش از حد مجاز است.' });
+                } else {
+                  res.end();
+                }
+                return done();
+              }
+            });
+            tgRes.pipe(res);
+            tgRes.on('end', done);
+            tgRes.on('error', () => {
+              if (!res.headersSent) {
+                res.status(502).json({ success: false, error: 'خطا در استریم تصویر تلگرام.' });
+              } else {
+                res.end();
+              }
+              done();
+            });
+          }
+        );
+
+        const timer = setTimeout(() => {
+          try {
+            tgReq.destroy(new Error('timeout'));
+          } catch {}
+          if (!res.headersSent) {
+            res.status(504).json({ success: false, error: 'زمان دریافت تصویر از تلگرام به پایان رسید.' });
+          }
+          done();
+        }, 12000);
+
+        tgReq.on('error', () => {
+          if (!res.headersSent) {
+            res.status(502).json({ success: false, error: 'ارتباط با سرور فایل تلگرام برقرار نشد.' });
+          }
+          done();
+        });
+        tgReq.end();
+      });
+    } catch {
+      if (!res.headersSent) {
+        return res.status(502).json({ success: false, error: 'خطا در دریافت تصویر فیش از تلگرام.' });
+      }
+    }
+  });
+
   app.get('/api/admin/pending-receipts', async (req, res) => {
     const authResult = await authenticateAdmin(req);
     if ('error' in authResult) {
@@ -12157,15 +12439,18 @@ async function bootstrap() {
         const u = usersById.get(String(r.user_id || ''));
         const dealRef = r.contract_id || (r.type === 'contract' ? r.related_id : '');
         const d = dealRef ? dealsById.get(String(dealRef)) : undefined;
-        const safeUrl = isSafeReceiptImageUrl(r.slip_image_url || r.file_id);
+        const safeUrl = resolveReceiptPreviewUrl(r.slip_image_url, r.file_id);
+        const sourceCardLast4 = extractSourceCardLast4(r.source_card, r.source_card_last4);
         unified.push({
           ...r,
           id: String(r.id),
           source_table: 'pending_receipts',
           source: r.source || 'bot',
           type: String(r.type || 'wallet'),
+          telegram_id: r.telegram_id || u?.telegram_id || undefined,
           user_name: r.user_name || u?.full_name || 'کاربر میانجی',
           phone: r.phone || u?.phone_number || '',
+          ...(sourceCardLast4 ? { source_card_last4: sourceCardLast4 } : {}),
           ...(dealRef ? { contract_id: String(dealRef) } : {}),
           ...(d?.title && !r.contract_title ? { contract_title: String(d.title) } : {}),
           ...(safeUrl ? { slip_image_url: safeUrl } : {}),
@@ -12176,7 +12461,8 @@ async function bootstrap() {
         if (w.type !== 'deposit') continue;
         if (linkedWalletReqIds.has(String(w.id))) continue;
         const u = usersById.get(String(w.user_id || ''));
-        const safeUrl = isSafeReceiptImageUrl(w.slip_image_url);
+        const safeUrl = resolveReceiptPreviewUrl(w.slip_image_url, w.file_id);
+        const sourceCardLast4 = extractSourceCardLast4(w.source_card, w.source_card_last4);
         unified.push({
           ...w,
           id: String(w.id),
@@ -12184,20 +12470,42 @@ async function bootstrap() {
           source: w.source || 'web',
           type: 'wallet',
           related_id: String(w.user_id || ''),
+          telegram_id: w.telegram_id || u?.telegram_id || undefined,
           user_name: w.user_name || u?.full_name || 'کاربر میانجی',
           phone: w.phone || u?.phone_number || '',
+          ...(sourceCardLast4 ? { source_card_last4: sourceCardLast4 } : {}),
           ...(safeUrl ? { slip_image_url: safeUrl } : {}),
         });
       }
 
-      unified.sort((a, b) => {
+      // Optional server-side filtering for semi-automatic matching
+      const qStatus = String(req.query?.status || '').trim().toLowerCase();
+      const qType = String(req.query?.type || '').trim().toLowerCase();
+      const qLast4 = normalizeDigits(String(req.query?.last4 || '')).replace(/[^0-9]/g, '');
+      const qAmount = normalizeDigits(String(req.query?.amount || '')).replace(/[^0-9]/g, '');
+
+      const filtered = unified.filter((r) => {
+        if (qStatus && qStatus !== 'all' && String(r.status || '') !== qStatus) return false;
+        if (qType && qType !== 'all' && String(r.type || '') !== qType) return false;
+        if (qLast4) {
+          const cardDigits = normalizeDigits(String(r.source_card_last4 || r.source_card || '')).replace(/[^0-9]/g, '');
+          if (!cardDigits.includes(qLast4)) return false;
+        }
+        if (qAmount) {
+          const amtDigits = String(Math.round(Number(r.amount || 0)));
+          if (!amtDigits.includes(qAmount)) return false;
+        }
+        return true;
+      });
+
+      filtered.sort((a, b) => {
         const aPend = a.status === 'pending' ? 0 : 1;
         const bPend = b.status === 'pending' ? 0 : 1;
         if (aPend !== bPend) return aPend - bPend;
         return Date.parse(String(b.created_at || 0)) - Date.parse(String(a.created_at || 0));
       });
 
-      res.json({ success: true, receipts: unified });
+      res.json({ success: true, receipts: filtered });
     } catch (err: any) {
       res.status(500).json({ success: false, error: err?.message || 'خطا در دریافت لیست فیش‌های واریزی' });
     }
@@ -12226,7 +12534,11 @@ async function bootstrap() {
 
     try {
       const decision: 'approved' | 'rejected' = req.body?.decision === 'rejected' ? 'rejected' : 'approved';
-      const rejectReason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 300) : '';
+      const rejectReason = typeof req.body?.reason === 'string'
+        ? req.body.reason.trim().slice(0, 300)
+        : typeof req.body?.reject_reason === 'string'
+        ? req.body.reject_reason.trim().slice(0, 300)
+        : '';
       const firestore = getDb();
 
       let receipt = memoryPendingReceipts.get(receiptId);
@@ -12245,16 +12557,26 @@ async function bootstrap() {
         return res.status(404).json({ success: false, error: 'فیش مورد نظر یافت نشد.' });
       }
       if (String(receipt.status || 'pending') !== 'pending') {
-        return res.status(400).json({ success: false, error: 'این فیش پیش‌تر بررسی شده است.' });
+        return res.status(409).json({ success: false, error: 'این فیش قبلاً بررسی شده است.' });
       }
 
       const targetUid = String(receipt.user_id || '');
       if (!targetUid) {
         return res.status(400).json({ success: false, error: 'شناسه کاربر روی این فیش ثبت نشده است.' });
       }
-      const amt = Math.max(0, Math.round(Number(receipt.amount || 0)));
-      if (decision === 'approved' && amt <= 0) {
-        return res.status(400).json({ success: false, error: 'مبلغ فیش باید بیشتر از صفر باشد.' });
+
+      const rawOverrideAmt = req.body?.amount !== undefined && req.body?.amount !== null && String(req.body.amount).trim() !== ''
+        ? Math.round(Number(normalizeDigits(String(req.body.amount)).replace(/[^0-9]/g, '')))
+        : NaN;
+      const baseAmt = Math.max(0, Math.round(Number(receipt.amount || 0)));
+      const amt = baseAmt === 0 && Number.isFinite(rawOverrideAmt) && rawOverrideAmt > 0
+        ? rawOverrideAmt
+        : baseAmt;
+      if (decision === 'approved' && (!Number.isFinite(amt) || amt <= 0)) {
+        return res.status(400).json({
+          success: false,
+          error: 'مبلغ این فیش صفر است؛ لطفاً مبلغ واقعی (تومان) را از روی تصویر یا متن فیش وارد کنید.',
+        });
       }
 
       const rType = String(receipt.type || 'wallet');
@@ -12263,36 +12585,87 @@ async function bootstrap() {
 
       let balances: { wallet_balance: number; escrow_locked_balance: number; free_balance?: number } | undefined;
       let updatedDeal: any = undefined;
+      let txRecordedByRpc = false;
 
+      const safeSlipUrl = resolveReceiptPreviewUrl(receipt.slip_image_url, receipt.file_id);
+      const sourceCardLast4 = extractSourceCardLast4(receipt.source_card, receipt.source_card_last4);
       const updatedReceipt: Record<string, any> = {
         ...receipt,
+        amount: amt,
         status: decision,
         decided_by: String(authResult.actor.id),
         decided_by_name: String(authResult.actor.full_name || 'پشتیبان'),
         decided_at: nowIso,
         updated_at: nowIso,
+        ...(safeSlipUrl ? { slip_image_url: safeSlipUrl } : {}),
+        ...(sourceCardLast4 ? { source_card_last4: sourceCardLast4 } : {}),
         ...(decision === 'rejected' && rejectReason ? { reject_reason: rejectReason } : {}),
       };
 
-      // Update status first on Firestore/Supabase to guard against duplicate races
-      if (decision === 'approved') {
-        // Unified accounting rule:
-        // wallet top-up: wallet += amt (lockDelta = 0)
-        // deal/milestone/extra_edit card-to-card payment: wallet += amt AND escrow_locked += amt
-        const lockDelta = rType === 'contract' || rType === 'milestone' || rType === 'extra_edit' ? amt : 0;
-        balances = await adjustUserWalletAtomic(targetUid, amt, lockDelta, false);
+      // Step 1: Atomic conditional status claim WHERE id = :id AND status = 'pending' (prevents double-charging races)
+      if (supabaseState.ready && supabaseState.client) {
+        const sb = supabaseState.client;
+        const { data: claimedRows, error: claimErr } = await sb
+          .from('pending_receipts')
+          .update({
+            status: decision,
+            amount: amt,
+            data: updatedReceipt,
+            updated_at: nowIso,
+          })
+          .eq('id', receiptId)
+          .eq('status', 'pending')
+          .select('id, status');
+        if (claimErr) {
+          throw new Error(claimErr.message || 'خطا در ثبت اتمیک وضعیت فیش');
+        }
+        if (!Array.isArray(claimedRows) || claimedRows.length === 0) {
+          return res.status(409).json({ success: false, error: 'این فیش قبلاً بررسی شده است.' });
+        }
+      }
 
-        await recordTransaction(firestore, {
-          user_id: targetUid,
-          contract_id: dealIdRef || receiptId,
-          amount: amt,
-          type: 'deposit',
-          status: 'completed',
-          description:
-            rType === 'wallet'
-              ? `تایید فیش واریز شارژ کیف پول${receipt.transfer_time ? ` (ساعت ${receipt.transfer_time})` : ''}`
-              : `تایید فیش کارت‌به‌کارت معامله ${dealIdRef}${receipt.transfer_time ? ` (ساعت ${receipt.transfer_time})` : ''}`,
-        });
+      // Step 2: Unified atomic wallet RPC on approval (revert status to pending if RPC fails)
+      if (decision === 'approved') {
+        const lockDelta = rType === 'contract' || rType === 'milestone' || rType === 'extra_edit' ? amt : 0;
+        const txTitle =
+          rType === 'wallet'
+            ? `تایید فیش واریز شارژ کیف پول${receipt.transfer_time ? ` (ساعت ${receipt.transfer_time})` : ''}`
+            : `تایید فیش کارت‌به‌کارت معامله ${dealIdRef}${receipt.transfer_time ? ` (ساعت ${receipt.transfer_time})` : ''}`;
+        try {
+          balances = await adjustUserWalletAtomic(targetUid, amt, lockDelta, false, {
+            txId: `rcpt_dep_${receiptId}`,
+            txType: 'deposit',
+            title: txTitle,
+            contractId: dealIdRef || receiptId,
+          });
+          if (supabaseState.ready && supabaseState.client) {
+            txRecordedByRpc = true;
+          }
+        } catch (rpcErr) {
+          if (supabaseState.ready && supabaseState.client) {
+            await supabaseState.client
+              .from('pending_receipts')
+              .update({
+                status: 'pending',
+                amount: baseAmt,
+                data: { ...receipt, status: 'pending', amount: baseAmt },
+                updated_at: new Date().toISOString(),
+              })
+              .eq('id', receiptId);
+          }
+          throw rpcErr;
+        }
+
+        if (!txRecordedByRpc) {
+          await recordTransaction(firestore, {
+            user_id: targetUid,
+            contract_id: dealIdRef || receiptId,
+            amount: amt,
+            type: 'deposit',
+            status: 'completed',
+            description: txTitle,
+          });
+        }
 
         if (lockDelta > 0) {
           await recordTransaction(firestore, {
@@ -12306,18 +12679,22 @@ async function bootstrap() {
         }
       }
 
-      await strictFirestoreWrite(`pending_receipts/${receiptId}#decide`, (db) =>
-        db.collection('pending_receipts').doc(receiptId).set(updatedReceipt, { merge: true })
-      );
+      if (!supabaseState.ready || !supabaseState.client) {
+        await strictFirestoreWrite(`pending_receipts/${receiptId}#decide`, (db) =>
+          db.collection('pending_receipts').doc(receiptId).set(updatedReceipt, { merge: true })
+        );
+      }
       memoryPendingReceipts.set(receiptId, updatedReceipt);
 
       // Sync linked wallet_request if one exists
-      if (receipt.wallet_request_id) {
-        const wId = String(receipt.wallet_request_id);
+      const linkedWalletId = String(receipt.wallet_request_id || '');
+      if (linkedWalletId || (rType === 'wallet' && memoryWalletRequests.has(receiptId))) {
+        const wId = linkedWalletId || receiptId;
         const wPrev = memoryWalletRequests.get(wId);
         const wPatch = {
           ...(wPrev || {}),
           id: wId,
+          amount: amt,
           status: decision,
           decided_by: String(authResult.actor.id),
           decided_by_name: String(authResult.actor.full_name || 'پشتیبان'),
@@ -12330,8 +12707,8 @@ async function bootstrap() {
         if (wPrev) memoryWalletRequests.set(wId, wPatch);
       }
 
-      // Transition linked deal if this is a contract receipt
-      if (rType === 'contract' && dealIdRef) {
+      // Transition linked deal if this is a contract / milestone / extra_edit receipt
+      if (dealIdRef && (rType === 'contract' || rType === 'milestone' || rType === 'extra_edit')) {
         const deal = await getDealByContractId(dealIdRef);
         if (deal) {
           const dealDocId = String(deal.id || dealIdRef);
@@ -12412,18 +12789,23 @@ async function bootstrap() {
             ? `فیش واریزی شما به مبلغ ${amt.toLocaleString()} تومان تایید و به کیف پول اضافه شد.`
             : `فیش پرداخت معامله ${dealIdRef} به مبلغ ${amt.toLocaleString()} تومان تایید و در حساب امانت قفل شد.`
           : `فیش واریزی شما به مبلغ ${amt.toLocaleString()} تومان رد شد${rejectReason ? ` (دلیل: ${rejectReason})` : ''}.`;
+      const tgHtml = `🧾 <b>${msgTitle}</b>\n\n${msgBody}`;
 
+      const targetUser = await getUserById(targetUid).catch(() => null);
       void pushUserNotification(
         targetUid,
         msgTitle,
         msgBody,
-        `🧾 <b>${msgTitle}</b>\n\n${msgBody}`,
+        tgHtml,
         {
           kind: rType === 'wallet' ? 'wallet' : 'deal',
           url: rType === 'wallet' ? '/?view=wallet' : dealIdRef ? `/?view=detail&contract_id=${dealIdRef}` : '/?view=wallet',
           tag: `mianji-receipt-${receiptId}`,
         }
       );
+      if (receipt.telegram_id && String(targetUser?.telegram_id || '') !== String(receipt.telegram_id)) {
+        void sendDirectTelegramReceiptNotice(receipt.telegram_id, tgHtml);
+      }
 
       if (updatedDeal) {
         const bBal = balances
@@ -12443,7 +12825,7 @@ async function bootstrap() {
       void recordAuditLog(
         authResult.actor,
         `pending_receipt_${decision}`,
-        `${decision === 'approved' ? 'تایید' : 'رد'} فیش ${receiptId} (${rType}) مبلغ ${amt.toLocaleString()} تومان${rejectReason ? ` - دلیل: ${rejectReason}` : ''}`,
+        `${decision === 'approved' ? 'تایید' : 'رد'} فیش ${receiptId} (${rType}) مبلغ ${amt.toLocaleString()} تومان | decided_by=${authResult.actor.id} | decided_at=${nowIso}${rejectReason ? ` | دلیل: ${rejectReason}` : ''}`,
         { type: 'pending_receipt', id: receiptId }
       );
 

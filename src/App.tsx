@@ -26,7 +26,7 @@ import {
   doc, getDoc, getDocFromServer, setDoc, serverTimestamp, disableNetwork, enableNetwork
 } from 'firebase/firestore';
 import { signInWithCustomToken, onAuthStateChanged, signOut } from 'firebase/auth';
-import { apiFetch, uploadMediaFile } from './lib/apiClient';
+import { apiFetch, getAuthHeaders, uploadMediaFile } from './lib/apiClient';
 import { realtimeClient } from './services/realtimeClient';
 import {
   getEscrowActions,
@@ -524,6 +524,7 @@ export default function App() {
     platform_fee_percent: DEFAULT_PLATFORM_FEE_PERCENT,
     deposit_card_number: '',
     deposit_card_holder: '',
+    deposit_bank_name: '',
     deposit_sheba: '',
     deposit_note: '',
   });
@@ -2419,6 +2420,7 @@ export default function App() {
                 <AdminPanelView
                   user={user}
                   contracts={contracts}
+                  platformLimits={platformLimits}
                   platformStats={platformStats}
                   persistenceStatus={persistenceStatus}
                   onPersistenceUpdated={setPersistenceStatus}
@@ -5319,9 +5321,9 @@ function DealDetailView({
                 <div className="p-3.5 rounded-2xl bg-blue-600/10 border border-blue-500/25 space-y-2 text-right">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[11px] font-black text-blue-600 dark:text-blue-300">حساب مقصد واریز</span>
-                    {detectIranianBankName(platformLimits.deposit_card_number) && (
+                    {(platformLimits.deposit_bank_name || detectIranianBankName(platformLimits.deposit_card_number)) && (
                       <span className="text-[10px] font-bold text-slate-600 dark:text-slate-300">
-                        {detectIranianBankName(platformLimits.deposit_card_number)}
+                        {platformLimits.deposit_bank_name || detectIranianBankName(platformLimits.deposit_card_number)}
                       </span>
                     )}
                   </div>
@@ -8116,9 +8118,9 @@ function WalletView({ user, setUser, notify, platformLimits, initialAction, onCo
                   <div className="p-3.5 rounded-2xl bg-blue-600/10 border border-blue-500/25 space-y-2 text-right">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[11px] font-black text-blue-600 dark:text-blue-300">حساب مقصد واریز (کارت‌به‌کارت)</span>
-                      {detectIranianBankName(platformLimits.deposit_card_number) && (
+                      {(platformLimits.deposit_bank_name || detectIranianBankName(platformLimits.deposit_card_number)) && (
                         <span className="text-[10px] font-bold text-slate-600 dark:text-slate-300">
-                          {detectIranianBankName(platformLimits.deposit_card_number)}
+                          {platformLimits.deposit_bank_name || detectIranianBankName(platformLimits.deposit_card_number)}
                         </span>
                       )}
                     </div>
@@ -10634,9 +10636,79 @@ function NotificationsView({
   );
 }
 
+function TelegramReceiptImage({
+  src,
+  alt,
+  className,
+}: {
+  src: string;
+  alt: string;
+  className?: string;
+}) {
+  const isProxy = typeof src === 'string' && src.startsWith('/api/telegram/file/');
+  const [blobUrl, setBlobUrl] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    if (!isProxy) {
+      setBlobUrl(null);
+      setFailed(false);
+      return;
+    }
+    let active = true;
+    let objectUrl: string | null = null;
+    setFailed(false);
+    setBlobUrl(null);
+
+    (async () => {
+      try {
+        const headers = await getAuthHeaders(false);
+        const res = await fetch(src, { headers });
+        if (!res.ok) throw new Error('proxy_fetch_failed');
+        const blob = await res.blob();
+        if (!active) return;
+        objectUrl = URL.createObjectURL(blob);
+        setBlobUrl(objectUrl);
+      } catch {
+        if (active) setFailed(true);
+      }
+    })();
+
+    return () => {
+      active = false;
+      if (objectUrl) {
+        try {
+          URL.revokeObjectURL(objectUrl);
+        } catch {}
+      }
+    };
+  }, [src, isProxy]);
+
+  if (!isProxy) {
+    return <img src={src} alt={alt} className={className} />;
+  }
+  if (failed) {
+    return (
+      <div className={`${className || ''} flex flex-col items-center justify-center gap-1 bg-slate-100 dark:bg-white/5 text-slate-400 p-2 text-center`}>
+        <ImageIcon size={18} />
+        <span className="text-[9px] font-bold leading-tight">عدم دسترسی به تصویر تلگرام</span>
+      </div>
+    );
+  }
+  if (!blobUrl) {
+    return (
+      <div className={`${className || ''} flex items-center justify-center bg-slate-100 dark:bg-white/5 animate-pulse`}>
+        <ImageIcon size={18} className="text-slate-400" />
+      </div>
+    );
+  }
+  return <img src={blobUrl} alt={alt} className={className} />;
+}
+
 function AdminPanelView({
   user,
   contracts,
+  platformLimits,
   platformStats,
   persistenceStatus,
   onPersistenceUpdated,
@@ -10647,6 +10719,7 @@ function AdminPanelView({
 }: {
   user: UserProfile | null;
   contracts: Contract[];
+  platformLimits?: PlatformLimits;
   platformStats?: { total_fees_collected: number };
   persistenceStatus?: {
     mode: 'supabase' | 'firestore' | 'local_disk' | 'memory_ephemeral';
@@ -10690,8 +10763,12 @@ function AdminPanelView({
   const [activeTab, setActiveTab] = useState<AdminTabKey>(firstPermittedTab);
   const [unifiedReceipts, setUnifiedReceipts] = useState<any[]>([]);
   const [receiptFilter, setReceiptFilter] = useState<'pending' | 'approved' | 'rejected' | 'all'>('pending');
+  const [receiptTypeFilter, setReceiptTypeFilter] = useState<'all' | 'wallet' | 'contract' | 'milestone' | 'extra_edit'>('all');
+  const [receiptLast4Query, setReceiptLast4Query] = useState('');
+  const [receiptAmountQuery, setReceiptAmountQuery] = useState('');
+  const [receiptAmountOverrideMap, setReceiptAmountOverrideMap] = useState<Record<string, string>>({});
   const [receiptRejectReasonMap, setReceiptRejectReasonMap] = useState<Record<string, string>>({});
-  const [pendingReceiptConfirm, setPendingReceiptConfirm] = useState<{ receipt: any; decision: 'approved' | 'rejected' } | null>(null);
+  const [pendingReceiptConfirm, setPendingReceiptConfirm] = useState<{ receipt: any; decision: 'approved' | 'rejected'; overrideAmount?: number } | null>(null);
   const [newStaffMode, setNewStaffMode] = useState<'create' | 'promote'>('create');
   const [newStaffName, setNewStaffName] = useState('');
   const [newStaffPhone, setNewStaffPhone] = useState('');
@@ -10936,7 +11013,7 @@ function AdminPanelView({
         canManageFinance
           ? apiFetch<any>('/api/admin/finance/report')
           : Promise.resolve(null),
-        apiFetch<{ success: boolean; persistence?: any }>('/api/limits/effective'),
+        apiFetch<{ success: boolean; limits?: PlatformLimits; persistence?: any }>('/api/limits/effective'),
       ]);
       if (cancelled) return;
       if (rcptRes.status === 'fulfilled' && rcptRes.value?.success && Array.isArray(rcptRes.value.receipts)) {
@@ -10961,9 +11038,14 @@ function AdminPanelView({
       if (finReportRes.status === 'fulfilled' && finReportRes.value?.success) {
         setFinanceReport(finReportRes.value);
       }
-      if (limRes.status === 'fulfilled' && limRes.value?.success && limRes.value.persistence) {
-        setLocalPersistence(limRes.value.persistence);
-        onPersistenceUpdated?.(limRes.value.persistence);
+      if (limRes.status === 'fulfilled' && limRes.value?.success) {
+        if (limRes.value.limits) {
+          onLimitsUpdated(limRes.value.limits);
+        }
+        if (limRes.value.persistence) {
+          setLocalPersistence(limRes.value.persistence);
+          onPersistenceUpdated?.(limRes.value.persistence);
+        }
       }
     };
 
@@ -11136,9 +11218,18 @@ function AdminPanelView({
     }
   };
 
-  const handleUnifiedReceiptDecision = async (receipt: any, decision: 'approved' | 'rejected') => {
+  const handleUnifiedReceiptDecision = async (
+    receipt: any,
+    decision: 'approved' | 'rejected',
+    overrideAmount?: number
+  ) => {
     const id = String(receipt.id);
     const reason = (receiptRejectReasonMap[id] || '').trim();
+    const bodyPayload: Record<string, any> = {
+      decision,
+      ...(decision === 'rejected' && reason ? { reason, reject_reason: reason } : {}),
+      ...(decision === 'approved' && overrideAmount && overrideAmount > 0 ? { amount: Math.round(overrideAmount) } : {}),
+    };
     setBusyId(id);
     try {
       const endpoint =
@@ -11147,7 +11238,7 @@ function AdminPanelView({
           : `/api/admin/pending-receipts/${encodeURIComponent(id)}/decide`;
       const res = await apiFetch<{ success: boolean; receipt?: any; request?: any; deal?: Contract }>(endpoint, {
         method: 'POST',
-        body: JSON.stringify({ decision, ...(decision === 'rejected' && reason ? { reason } : {}) }),
+        body: JSON.stringify(bodyPayload),
       });
       const updated = res.receipt || res.request;
       if (res.success && updated) {
@@ -11159,9 +11250,10 @@ function AdminPanelView({
           setAllDeals((prev) => prev.map((d) => (d.contract_id === res.deal?.contract_id ? res.deal! : d)));
         }
         setReceiptRejectReasonMap((prev) => ({ ...prev, [id]: '' }));
+        setReceiptAmountOverrideMap((prev) => ({ ...prev, [id]: '' }));
         notify(
           decision === 'approved'
-            ? receipt.type === 'contract'
+            ? receipt.type === 'contract' || receipt.type === 'milestone' || receipt.type === 'extra_edit'
               ? 'فیش معامله تایید، موجودی قفل و قرارداد فعال شد'
               : 'فیش تایید و کیف پول کاربر شارژ شد'
             : 'فیش واریزی رد شد و به کاربر اطلاع داده شد',
@@ -11552,51 +11644,176 @@ function AdminPanelView({
       </div>
 
       {activeTab === 'receipts' && canManageReceipts && (() => {
-        const filteredReceipts = unifiedReceipts.filter((r) => receiptFilter === 'all' || r.status === receiptFilter);
+        const cleanLast4Query = normalizeDigits(receiptLast4Query).replace(/[^0-9]/g, '');
+        const cleanAmountQuery = normalizeDigits(receiptAmountQuery).replace(/[^0-9]/g, '');
         const pendingCount = unifiedReceipts.filter((r) => r.status === 'pending').length;
+        const filteredReceipts = unifiedReceipts.filter((r) => {
+          if (receiptFilter !== 'all' && r.status !== receiptFilter) return false;
+          if (receiptTypeFilter !== 'all' && String(r.type || 'wallet') !== receiptTypeFilter) return false;
+          if (cleanLast4Query) {
+            const cardDigits = normalizeDigits(String(r.source_card_last4 || r.source_card || '')).replace(/[^0-9]/g, '');
+            if (!cardDigits.includes(cleanLast4Query)) return false;
+          }
+          if (cleanAmountQuery) {
+            const amtDigits = String(Math.round(Number(r.amount || 0)));
+            if (!amtDigits.includes(cleanAmountQuery)) return false;
+          }
+          return true;
+        });
+
+        const destCard = platformLimits?.deposit_card_number || '';
+        const destBank = platformLimits?.deposit_bank_name || (destCard ? detectIranianBankName(destCard) : '');
+        const destSheba = platformLimits?.deposit_sheba || '';
+        const destHolder = platformLimits?.deposit_card_holder || '';
+        const destNote = platformLimits?.deposit_note || '';
+        const hasFilters = receiptTypeFilter !== 'all' || Boolean(cleanLast4Query) || Boolean(cleanAmountQuery);
+
         return (
           <div className="space-y-4">
-            <div className="card-refined p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <h3 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
-                  <CheckCircle2 size={17} className="text-emerald-500" />
-                  بررسی و تایید یکپارچه فیش‌های واریزی (ربات و سایت)
-                </h3>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                  تایید فیش‌ها بر اساس مبلغ و ساعت واریز انجام می‌شود؛ شماره مرجع اختیاری است.
-                </p>
-              </div>
-              <div className="flex items-center gap-1.5 flex-wrap">
-                {([
-                  { id: 'pending', label: `در انتظار (${pendingCount})` },
-                  { id: 'approved', label: 'تاییدشده' },
-                  { id: 'rejected', label: 'ردشده' },
-                  { id: 'all', label: 'همه' },
-                ] as const).map((tab) => (
+            {/* Live destination card reference (from system_settings/limits) */}
+            {destCard ? (
+              <div className="card-refined p-4 border-blue-500/25 bg-blue-500/5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-black text-blue-600 dark:text-blue-300">
+                    <CreditCard size={15} />
+                    <span>کارت مقصد فعال پلتفرم</span>
+                    {destBank && (
+                      <span className="px-2 py-0.5 rounded-md bg-blue-500/15 text-[10px] font-bold">
+                        {destBank}
+                      </span>
+                    )}
+                  </div>
+                  {destHolder && (
+                    <span className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                      به نام: <span className="font-black">{destHolder}</span>
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-3">
                   <button
-                    key={tab.id}
                     type="button"
-                    onClick={() => setReceiptFilter(tab.id)}
-                    className={`px-3 py-1.5 rounded-xl text-[11px] font-black border transition-all ${
-                      receiptFilter === tab.id
-                        ? 'bg-emerald-600 text-white border-emerald-500'
-                        : 'bg-slate-50 dark:bg-[#0e1420] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-white/[0.08]'
-                    }`}
+                    onClick={() => {
+                      navigator.clipboard?.writeText(destCard.replace(/[^0-9]/g, ''));
+                      notify('شماره کارت مقصد کپی شد', 'success');
+                    }}
+                    className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white dark:bg-[#0e1420] border border-slate-200 dark:border-white/10 text-xs font-black text-slate-900 dark:text-white"
                   >
-                    {tab.label}
+                    <span dir="ltr" className="font-mono tracking-wider tabular-nums">{formatIranianCard(destCard)}</span>
+                    <Copy size={12} className="text-blue-500" />
                   </button>
-                ))}
+                  {destSheba && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(destSheba);
+                        notify('شماره شبا مقصد کپی شد', 'success');
+                      }}
+                      className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white dark:bg-[#0e1420] border border-slate-200 dark:border-white/10 text-[11px] font-bold text-slate-700 dark:text-slate-200"
+                    >
+                      <span dir="ltr" className="font-mono tabular-nums">{destSheba}</span>
+                      <Copy size={12} className="text-blue-500" />
+                    </button>
+                  )}
+                </div>
+                {destNote && <p className="text-[10px] text-slate-500 dark:text-slate-300 leading-relaxed">{destNote}</p>}
+              </div>
+            ) : (
+              <div className="card-refined p-3.5 border-amber-500/30 bg-amber-500/10 text-[11px] font-bold text-amber-700 dark:text-amber-300">
+                هنوز شماره کارت مقصد در تنظیمات سیستم ثبت نشده است.
+              </div>
+            )}
+
+            <div className="card-refined p-4 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
+                    <CheckCircle2 size={17} className="text-emerald-500" />
+                    بررسی و تطبیق یکپارچه فیش‌های واریزی (ربات و سایت)
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    فیلتر با وضعیت، نوع فیش، مبلغ یا ۴ رقم آخر کارت مبدأ؛ تایید بر اساس مبلغ و ساعت واریز انجام می‌شود.
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {([
+                    { id: 'pending', label: `در انتظار (${pendingCount})` },
+                    { id: 'approved', label: 'تاییدشده' },
+                    { id: 'rejected', label: 'ردشده' },
+                    { id: 'all', label: 'همه' },
+                  ] as const).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setReceiptFilter(tab.id)}
+                      className={`px-3 py-1.5 rounded-xl text-[11px] font-black border transition-all ${
+                        receiptFilter === tab.id
+                          ? 'bg-emerald-600 text-white border-emerald-500'
+                          : 'bg-slate-50 dark:bg-[#0e1420] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-white/[0.08]'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Semi-automatic matching filter row */}
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 pt-1">
+                <select
+                  value={receiptTypeFilter}
+                  onChange={(e) => setReceiptTypeFilter(e.target.value as any)}
+                  className="input-refined !h-9 text-[11px] font-bold"
+                >
+                  <option value="all">همه انواع فیش</option>
+                  <option value="wallet">شارژ کیف پول</option>
+                  <option value="contract">پرداخت معامله</option>
+                  <option value="milestone">مرحله قرارداد</option>
+                  <option value="extra_edit">اصلاح اضافه</option>
+                </select>
+                <input
+                  type="text"
+                  dir="ltr"
+                  maxLength={16}
+                  placeholder="۴ رقم آخر کارت مبدأ..."
+                  value={receiptLast4Query}
+                  onChange={(e) => setReceiptLast4Query(normalizeDigits(e.target.value).replace(/[^0-9]/g, '').slice(0, 16))}
+                  className="input-refined !h-9 text-[11px] font-mono tabular-nums"
+                />
+                <input
+                  type="text"
+                  dir="ltr"
+                  placeholder="جستجو مبلغ (تومان)..."
+                  value={receiptAmountQuery}
+                  onChange={(e) => setReceiptAmountQuery(normalizeDigits(e.target.value).replace(/[^0-9]/g, ''))}
+                  className="input-refined !h-9 text-[11px] font-mono tabular-nums"
+                />
+                <button
+                  type="button"
+                  disabled={!hasFilters}
+                  onClick={() => {
+                    setReceiptTypeFilter('all');
+                    setReceiptLast4Query('');
+                    setReceiptAmountQuery('');
+                  }}
+                  className="h-9 rounded-xl border border-slate-200 dark:border-white/10 text-[11px] font-black text-slate-600 dark:text-slate-300 disabled:opacity-40"
+                >
+                  پاک‌کردن فیلترها
+                </button>
               </div>
             </div>
 
             {filteredReceipts.length === 0 ? (
               <div className="card-refined p-10 text-center text-xs font-bold text-slate-500">
-                فیشی در این وضعیت وجود ندارد.
+                فیشی با این شرایط وجود ندارد.
               </div>
             ) : (
               <div className="space-y-3">
                 {filteredReceipts.map((r) => {
                   const isPending = r.status === 'pending';
+                  const numericAmt = Math.max(0, Math.round(Number(r.amount || 0)));
+                  const isZeroAmt = numericAmt === 0;
+                  const overrideValRaw = receiptAmountOverrideMap[r.id] || '';
+                  const overrideValNum = Math.round(Number(normalizeDigits(overrideValRaw).replace(/[^0-9]/g, '') || 0));
                   const typeLabel =
                     r.type === 'contract'
                       ? 'پرداخت معامله'
@@ -11606,6 +11823,7 @@ function AdminPanelView({
                       ? 'اصلاح اضافه'
                       : 'شارژ کیف پول';
                   const sourceLabel = r.source === 'bot' ? 'ربات تلگرام' : 'وب‌سایت';
+                  const last4 = String(r.source_card_last4 || '').replace(/[^0-9]/g, '').slice(-4);
                   return (
                     <div
                       key={`${r.source_table}:${r.id}`}
@@ -11614,8 +11832,8 @@ function AdminPanelView({
                       <div className="flex flex-wrap items-start justify-between gap-3">
                         <div className="space-y-1">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="text-base font-black text-emerald-600 dark:text-emerald-400 tabular-nums">
-                              {Number(r.amount || 0).toLocaleString()} تومان
+                            <span className={`text-base font-black tabular-nums ${isZeroAmt ? 'text-amber-500' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                              {isZeroAmt ? 'مبلغ نامشخص (نیاز به ثبت)' : `${numericAmt.toLocaleString()} تومان`}
                             </span>
                             <span className="px-2 py-0.5 rounded-md bg-blue-500/15 text-blue-600 dark:text-blue-300 text-[10px] font-black">
                               {typeLabel}
@@ -11627,6 +11845,11 @@ function AdminPanelView({
                             }`}>
                               {sourceLabel}
                             </span>
+                            {last4 && (
+                              <span dir="ltr" className="px-2 py-0.5 rounded-md bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 text-[10px] font-black font-mono tabular-nums">
+                                ••••-{last4}
+                              </span>
+                            )}
                             <span className={`px-2 py-0.5 rounded-md text-[10px] font-black ${
                               r.status === 'pending'
                                 ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
@@ -11644,6 +11867,7 @@ function AdminPanelView({
                             </span>
                             <span>کاربر: {r.user_name || r.user_id}</span>
                             {r.phone && <span dir="ltr" className="font-mono">{r.phone}</span>}
+                            {r.telegram_id && <span dir="ltr" className="font-mono text-sky-600 dark:text-sky-400">TG: {r.telegram_id}</span>}
                             {r.contract_id && (
                               <span className="text-blue-600 dark:text-blue-400">
                                 قرارداد: {r.contract_title ? `${r.contract_title} (${r.contract_id})` : r.contract_id}
@@ -11663,8 +11887,9 @@ function AdminPanelView({
                             type="button"
                             onClick={() => setPreviewSlipUrl(r.slip_image_url)}
                             className="w-20 h-20 rounded-xl overflow-hidden border border-slate-200 dark:border-white/10 shrink-0 bg-slate-100 dark:bg-white/5"
+                            title="مشاهده تصویر کامل فیش"
                           >
-                            <img src={r.slip_image_url} alt="تصویر فیش" className="w-full h-full object-cover" />
+                            <TelegramReceiptImage src={r.slip_image_url} alt="تصویر فیش" className="w-full h-full object-cover" />
                           </button>
                         )}
                       </div>
@@ -11681,30 +11906,58 @@ function AdminPanelView({
                       )}
 
                       {isPending && (
-                        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-1">
-                          <input
-                            type="text"
-                            placeholder="دلیل رد (اختیاری)..."
-                            value={receiptRejectReasonMap[r.id] || ''}
-                            onChange={(e) => setReceiptRejectReasonMap((prev) => ({ ...prev, [r.id]: e.target.value }))}
-                            className="input-refined flex-1 !h-10 text-[12px]"
-                          />
-                          <button
-                            type="button"
-                            disabled={busyId === r.id}
-                            onClick={() => setPendingReceiptConfirm({ receipt: r, decision: 'approved' })}
-                            className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black disabled:opacity-50"
-                          >
-                            تایید فیش
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busyId === r.id}
-                            onClick={() => setPendingReceiptConfirm({ receipt: r, decision: 'rejected' })}
-                            className="h-10 px-4 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-600 dark:text-rose-300 border border-rose-500/30 text-xs font-black disabled:opacity-50"
-                          >
-                            رد فیش
-                          </button>
+                        <div className="space-y-2 pt-1">
+                          {isZeroAmt && (
+                            <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 flex flex-col sm:flex-row sm:items-center gap-2">
+                              <span className="text-[11px] font-bold text-amber-700 dark:text-amber-300 shrink-0">
+                                مبلغ واقعی روی تصویر/متن فیش (تومان):
+                              </span>
+                              <input
+                                type="text"
+                                dir="ltr"
+                                placeholder="مثلاً 500000"
+                                value={overrideValRaw}
+                                onChange={(e) =>
+                                  setReceiptAmountOverrideMap((prev) => ({
+                                    ...prev,
+                                    [r.id]: normalizeDigits(e.target.value).replace(/[^0-9]/g, ''),
+                                  }))
+                                }
+                                className="input-refined !h-9 flex-1 text-[12px] font-mono tabular-nums"
+                              />
+                            </div>
+                          )}
+                          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                            <input
+                              type="text"
+                              placeholder="دلیل رد (اختیاری)..."
+                              value={receiptRejectReasonMap[r.id] || ''}
+                              onChange={(e) => setReceiptRejectReasonMap((prev) => ({ ...prev, [r.id]: e.target.value }))}
+                              className="input-refined flex-1 !h-10 text-[12px]"
+                            />
+                            <button
+                              type="button"
+                              disabled={busyId === r.id || (isZeroAmt && overrideValNum <= 0)}
+                              onClick={() =>
+                                setPendingReceiptConfirm({
+                                  receipt: r,
+                                  decision: 'approved',
+                                  ...(isZeroAmt ? { overrideAmount: overrideValNum } : {}),
+                                })
+                              }
+                              className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black disabled:opacity-50"
+                            >
+                              تایید فیش
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyId === r.id}
+                              onClick={() => setPendingReceiptConfirm({ receipt: r, decision: 'rejected' })}
+                              className="h-10 px-4 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-600 dark:text-rose-300 border border-rose-500/30 text-xs font-black disabled:opacity-50"
+                            >
+                              رد فیش
+                            </button>
+                          </div>
                         </div>
                       )}
                     </div>
@@ -11716,11 +11969,12 @@ function AdminPanelView({
             <ConfirmDialog
               open={Boolean(pendingReceiptConfirm)}
               title={pendingReceiptConfirm?.decision === 'approved' ? 'تایید نهایی فیش واریزی' : 'رد فیش واریزی'}
-              description={
-                pendingReceiptConfirm?.decision === 'approved'
-                  ? `آیا از تایید فیش مبلغ ${Number(pendingReceiptConfirm?.receipt?.amount || 0).toLocaleString()} تومان اطمینان دارید؟`
-                  : `آیا از رد فیش مبلغ ${Number(pendingReceiptConfirm?.receipt?.amount || 0).toLocaleString()} تومان اطمینان دارید؟`
-              }
+              description={(() => {
+                const effAmt = pendingReceiptConfirm?.overrideAmount ?? Number(pendingReceiptConfirm?.receipt?.amount || 0);
+                return pendingReceiptConfirm?.decision === 'approved'
+                  ? `آیا از تایید فیش مبلغ ${effAmt.toLocaleString()} تومان اطمینان دارید؟`
+                  : `آیا از رد فیش مبلغ ${effAmt.toLocaleString()} تومان اطمینان دارید؟`;
+              })()}
               confirmLabel={pendingReceiptConfirm?.decision === 'approved' ? 'بله، تایید و اعمال موجودی' : 'بله، رد فیش'}
               tone={pendingReceiptConfirm?.decision === 'approved' ? 'primary' : 'danger'}
               onCancel={() => setPendingReceiptConfirm(null)}
@@ -11728,7 +11982,7 @@ function AdminPanelView({
                 if (!pendingReceiptConfirm) return;
                 const snap = pendingReceiptConfirm;
                 setPendingReceiptConfirm(null);
-                await handleUnifiedReceiptDecision(snap.receipt, snap.decision);
+                await handleUnifiedReceiptDecision(snap.receipt, snap.decision, snap.overrideAmount);
               }}
             />
           </div>
@@ -12194,7 +12448,7 @@ function AdminPanelView({
             >
               <X size={18} />
             </button>
-            <img src={previewSlipUrl} alt="پیش‌نمایش مدرک" className="w-full max-h-[75vh] object-contain rounded-2xl" />
+            <TelegramReceiptImage src={previewSlipUrl} alt="پیش‌نمایش مدرک" className="w-full max-h-[75vh] object-contain rounded-2xl" />
           </div>
         </div>
       )}

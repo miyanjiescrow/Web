@@ -262,7 +262,7 @@ begin
     'phone_core_digits', new.phone_core_digits,
     'full_name', new.full_name,
     'username', new.username,
-    'role', new.role,
+    'role', case when lower(coalesce(new.data->>'role', '')) = 'support' then 'support' else new.role end,
     'kyc_status', new.kyc_status,
     'kyc_level', new.kyc_level,
     'is_verified', new.is_verified,
@@ -746,6 +746,7 @@ end $$;
 
 create index if not exists idx_pending_receipts_related on public.pending_receipts (related_id);
 create index if not exists idx_pending_receipts_user on public.pending_receipts (user_id, status);
+create index if not exists idx_pending_receipts_status_created on public.pending_receipts (status, created_at desc);
 
 drop trigger if exists trg_pending_receipts_updated_at on public.pending_receipts;
 create trigger trg_pending_receipts_updated_at
@@ -1613,7 +1614,7 @@ begin
         'updated_at', now()
       ),
       updated_at = now()
-  where id = v_resolved_user_id;
+  where id::text = v_resolved_user_id;
 
   v_clean_tx_id := nullif(btrim(coalesce(p_tx_id, '')), '');
   if v_clean_tx_id is not null then

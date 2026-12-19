@@ -530,7 +530,24 @@ export function rowToDocData(target: TableTarget, row: any): Record<string, any>
 
   if (table === 'pending_receipts') {
     const fileId = row.file_id ?? jsonPayload.file_id ?? null;
-    const slipImageUrl = jsonPayload.slip_image_url ?? (typeof fileId === 'string' && /^(https?:\/\/|\/api\/media\/)/i.test(fileId) ? fileId : undefined);
+    const slipImageUrl =
+      jsonPayload.slip_image_url ??
+      (typeof fileId === 'string' && /^(https?:\/\/|\/api\/media\/|\/api\/telegram\/file\/)/i.test(fileId)
+        ? fileId
+        : undefined);
+    const rawSourceCard = jsonPayload.source_card ? String(jsonPayload.source_card) : '';
+    const sourceCardDigits = rawSourceCard
+      .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+      .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+      .replace(/[^0-9]/g, '');
+    const explicitLast4 = jsonPayload.source_card_last4
+      ? String(jsonPayload.source_card_last4)
+          .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+          .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+          .replace(/[^0-9]/g, '')
+          .slice(-4)
+      : '';
+    const sourceCardLast4 = explicitLast4.length === 4 ? explicitLast4 : sourceCardDigits.length >= 4 ? sourceCardDigits.slice(-4) : undefined;
     return {
       ...jsonPayload,
       id: String(row.id ?? jsonPayload.id ?? ''),
@@ -541,6 +558,7 @@ export function rowToDocData(target: TableTarget, row: any): Record<string, any>
       status: String(row.status ?? jsonPayload.status ?? 'pending'),
       ...(fileId ? { file_id: String(fileId) } : {}),
       ...(slipImageUrl ? { slip_image_url: String(slipImageUrl) } : {}),
+      ...(sourceCardLast4 ? { source_card_last4: sourceCardLast4 } : {}),
       ...(row.description || jsonPayload.description || jsonPayload.receipt_text
         ? {
             description: String(row.description ?? jsonPayload.description ?? jsonPayload.receipt_text ?? ''),
