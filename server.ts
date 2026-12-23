@@ -1591,6 +1591,67 @@ async function bootstrap() {
     }
   };
 
+  const sendTelegramDocumentBuffer = async (params: {
+    chatId: unknown;
+    filename: string;
+    buffer: Buffer;
+    caption?: string;
+    timeoutMs?: number;
+  }): Promise<{ ok: true; message_id?: number } | { ok: false; status: number; code?: string; error: string }> => {
+    const tgId = String(params.chatId || '').trim();
+    const token = resolveBotToken();
+    if (!token) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'BOT_TOKEN_MISSING',
+        error: 'توکن ربات تلگرام (TELEGRAM_BOT_TOKEN) روی سرور سایت تنظیم نشده است.',
+      };
+    }
+    if (!/^-?\d{4,20}$/.test(tgId)) {
+      return { ok: false, status: 400, code: 'INVALID_CHAT_ID', error: 'شناسه عددی چت تلگرام معتبر نیست.' };
+    }
+    if (!params.buffer || params.buffer.length === 0 || params.buffer.length > 20 * 1024 * 1024) {
+      return { ok: false, status: 400, code: 'INVALID_FILE', error: 'حجم فایل PDF نامعتبر است.' };
+    }
+    const safeFilename = String(params.filename || 'contract.pdf').replace(/[^a-zA-Z0-9._-]/g, '_');
+    const form = new FormData();
+    form.append('chat_id', tgId);
+    form.append(
+      'document',
+      new Blob([new Uint8Array(params.buffer)], { type: 'application/pdf' }),
+      safeFilename
+    );
+    if (params.caption) {
+      form.append('caption', String(params.caption).slice(0, 1024));
+      form.append('parse_mode', 'HTML');
+    }
+    try {
+      const resp = await fetch(`https://api.telegram.org/bot${token}/sendDocument`, {
+        method: 'POST',
+        body: form,
+        signal: AbortSignal.timeout(params.timeoutMs || 15000),
+      });
+      const json: any = await resp.json().catch(() => null);
+      if (!resp.ok || !json?.ok) {
+        return {
+          ok: false,
+          status: 502,
+          code: 'TELEGRAM_API_ERROR',
+          error: String(json?.description || `خطای تلگرام (${resp.status})`),
+        };
+      }
+      return { ok: true, message_id: typeof json?.result?.message_id === 'number' ? json.result.message_id : undefined };
+    } catch (err: any) {
+      return {
+        ok: false,
+        status: 502,
+        code: 'TELEGRAM_NETWORK_ERROR',
+        error: err?.message || 'خطا در ارسال فایل PDF به تلگرام',
+      };
+    }
+  };
+
   const ensureAdminPermission = (
     actor: any,
     permission: AdminPermissionKey
@@ -7965,6 +8026,49 @@ async function bootstrap() {
     }
   });
 
+  const resolveUserForPdfAccess = async (rawUid: string): Promise<any | null> => {
+    const cleanUid = String(rawUid || '').trim();
+    if (!cleanUid) return null;
+    const byId = await getUserById(cleanUid);
+    if (byId) return byId;
+    if (/^\d{4,20}$/.test(cleanUid)) {
+      return (await findUserByTelegramId(cleanUid)) || null;
+    }
+    return null;
+  };
+
+  const isUidAllowedForDealPdf = async (
+    rawUid: string,
+    deal: any
+  ): Promise<{ allowed: boolean; targetUser: any | null }> => {
+    const cleanUid = String(rawUid || '').trim();
+    if (!cleanUid) return { allowed: true, targetUser: null };
+    const ownerId = (process.env.OWNER_ID || '').trim();
+    const adminId = (process.env.ADMIN_ID || '').trim();
+    const targetUser = await resolveUserForPdfAccess(cleanUid);
+    if ((ownerId && cleanUid === ownerId) || (adminId && cleanUid === adminId)) {
+      return { allowed: true, targetUser };
+    }
+    if (targetUser) {
+      const tgStr = String(targetUser.telegram_id || '').trim();
+      if ((ownerId && tgStr === ownerId) || (adminId && tgStr === adminId)) {
+        return { allowed: true, targetUser };
+      }
+      if (
+        isStaffRole(targetUser.role) &&
+        hasAnyAdminPermission(targetUser, ['manage_disputes', 'manage_finance'])
+      ) {
+        return { allowed: true, targetUser };
+      }
+    }
+    const actorOrUid = targetUser || cleanUid;
+    const isParticipant =
+      isUserDealBuyer(deal, actorOrUid) ||
+      isUserDealSeller(deal, actorOrUid) ||
+      isUserDealCreator(deal, actorOrUid);
+    return { allowed: isParticipant, targetUser };
+  };
+
   const verifySignedPdfLink = async (
     req: express.Request,
     contractId: string,
@@ -8018,24 +8122,31 @@ async function bootstrap() {
     if (!sigValid) return { ok: false, reason: 'invalid_sig' };
 
     if (uid) {
-      const ownerId = (process.env.OWNER_ID || '').trim();
-      const adminId = (process.env.ADMIN_ID || '').trim();
-      const isPrivilegedUid = (ownerId && uid === ownerId) || (adminId && uid === adminId);
-      if (!isPrivilegedUid) {
-        const targetUser = await getUserById(uid);
-        const actorOrUid = targetUser || uid;
-        const isParticipant =
-          isUserDealBuyer(deal, actorOrUid) ||
-          isUserDealSeller(deal, actorOrUid) ||
-          isUserDealCreator(deal, actorOrUid);
-        const isPrivRole = targetUser?.role === 'owner' || targetUser?.role === 'admin';
-        if (!isParticipant && !isPrivRole) {
-          return { ok: false, reason: 'forbidden' };
-        }
+      const access = await isUidAllowedForDealPdf(uid, deal);
+      if (!access.allowed) {
+        return { ok: false, reason: 'forbidden' };
       }
     }
 
     return { ok: true };
+  };
+
+  const buildDealPdfResult = async (req: express.Request, cid: string, deal: any) => {
+    const enriched = await enrichDealWithParties(deal);
+    const origin =
+      process.env.APP_URL ||
+      process.env.PUBLIC_URL ||
+      `${req.headers['x-forwarded-proto'] || req.protocol || 'https'}://${req.headers['x-forwarded-host'] || req.get('host') || 'mianji.ir'}`;
+    const cleanCid = String(enriched.contract_id || cid).replace(/[^a-zA-Z0-9_-]/g, '_');
+    const verifyUrl = `${String(origin).replace(/\/+$/, '')}/?contract_id=${encodeURIComponent(String(enriched.contract_id || cid))}`;
+    const pdfBuffer = await buildContractPdfBuffer(enriched, { verifyUrl });
+    return {
+      enriched,
+      cleanCid,
+      filename: `Mianji-Contract-${cleanCid}.pdf`,
+      pdfBuffer,
+      verifyUrl,
+    };
   };
 
   const handleContractPdfDownload = async (req: express.Request, res: express.Response) => {
@@ -8059,21 +8170,10 @@ async function bootstrap() {
         if (!botAuth.ok) {
           return res.status(botAuth.status).json({ success: false, error: botAuth.error });
         }
-        const requestedUid = String(req.query.uid || req.query.telegram_id || '').trim();
+        const requestedUid = String(req.query.uid || req.query.telegram_id || req.query.tg_id || '').trim();
         if (requestedUid) {
-          const ownerId = (process.env.OWNER_ID || '').trim();
-          const adminId = (process.env.ADMIN_ID || '').trim();
-          const targetUser = await getUserById(requestedUid);
-          const actorOrUid = targetUser || requestedUid;
-          const allowed =
-            (ownerId && requestedUid === ownerId) ||
-            (adminId && requestedUid === adminId) ||
-            targetUser?.role === 'owner' ||
-            targetUser?.role === 'admin' ||
-            isUserDealBuyer(deal, actorOrUid) ||
-            isUserDealSeller(deal, actorOrUid) ||
-            isUserDealCreator(deal, actorOrUid);
-          if (!allowed) {
+          const access = await isUidAllowedForDealPdf(requestedUid, deal);
+          if (!access.allowed) {
             return res.status(403).json({ success: false, error: 'این کاربر مجاز به دریافت PDF این قرارداد نیست.' });
           }
         }
@@ -8096,7 +8196,7 @@ async function bootstrap() {
         if ('actor' in authResult) {
           const actor = authResult.actor;
           const isAdminAllowed =
-            (actor.role === 'owner' || actor.role === 'admin') &&
+            isStaffRole(actor.role) &&
             hasAnyAdminPermission(actor, ['manage_disputes', 'manage_finance']);
           const isParticipant =
             isUserDealBuyer(deal, actor) ||
@@ -8120,18 +8220,10 @@ async function bootstrap() {
         return res.status(401).json({ success: false, error: 'برای دانلود PDF قرارداد باید وارد حساب خود شوید یا لینک معتبر داشته باشید.' });
       }
 
-      const enriched = await enrichDealWithParties(deal);
-      const origin =
-        process.env.APP_URL ||
-        process.env.PUBLIC_URL ||
-        `${req.headers['x-forwarded-proto'] || req.protocol || 'https'}://${req.headers['x-forwarded-host'] || req.get('host') || 'mianji.ir'}`;
-      const cleanCid = String(enriched.contract_id || cid).replace(/[^a-zA-Z0-9_-]/g, '_');
-      const verifyUrl = `${String(origin).replace(/\/+$/, '')}/?contract_id=${encodeURIComponent(String(enriched.contract_id || cid))}`;
-
-      const pdfBuffer = await buildContractPdfBuffer(enriched, { verifyUrl });
+      const { filename, pdfBuffer } = await buildDealPdfResult(req, cid, deal);
 
       res.setHeader('Content-Type', 'application/pdf');
-      res.setHeader('Content-Disposition', `attachment; filename="Mianji-Contract-${cleanCid}.pdf"`);
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
       res.setHeader('Content-Length', String(pdfBuffer.length));
       res.setHeader('Cache-Control', 'no-store');
       return res.send(pdfBuffer);
@@ -8151,6 +8243,88 @@ async function bootstrap() {
       '/contract/:contractId/pdf',
     ],
     handleContractPdfDownload
+  );
+
+  // Bot Trigger: generate official contract PDF and deliver it directly inside the user's Telegram chat via sendDocument
+  const handleBotSendContractPdf = async (req: express.Request, res: express.Response) => {
+    try {
+      const botAuth = verifyBotSyncSecret(req);
+      if (!botAuth.ok) {
+        return res.status(botAuth.status).json({ success: false, error: botAuth.error });
+      }
+      const rawCid = String(req.params.contractId || req.body?.contract_id || '').trim();
+      const cid = rawCid.replace(/\.pdf$/i, '');
+      if (!cid || cid.length > 100) {
+        return res.status(400).json({ success: false, error: 'شناسه قرارداد معتبر نیست.' });
+      }
+      const rawTargetUid = String(
+        req.body?.telegram_id || req.body?.chat_id || req.body?.uid || req.query.telegram_id || req.query.uid || ''
+      ).trim();
+      if (!rawTargetUid) {
+        return res.status(400).json({ success: false, error: 'شناسه telegram_id یا uid کاربر الزامی است.' });
+      }
+
+      const deal = await getDealByContractId(cid);
+      if (!deal) {
+        return res.status(404).json({ success: false, error: 'قرارداد مورد نظر یافت نشد.' });
+      }
+
+      const access = await isUidAllowedForDealPdf(rawTargetUid, deal);
+      if (!access.allowed) {
+        return res.status(403).json({ success: false, error: 'این کاربر مجاز به دریافت PDF این قرارداد نیست.' });
+      }
+
+      const resolvedChatId = /^\-?\d{4,20}$/.test(String(req.body?.chat_id || rawTargetUid).trim())
+        ? String(req.body?.chat_id || rawTargetUid).trim()
+        : String(access.targetUser?.telegram_id || '').trim();
+      if (!/^-?\d{4,20}$/.test(resolvedChatId)) {
+        return res.status(400).json({ success: false, error: 'شناسه چت تلگرام معتبر برای این کاربر یافت نشد.' });
+      }
+
+      const { enriched, filename, pdfBuffer } = await buildDealPdfResult(req, cid, deal);
+      const customCaption = typeof req.body?.caption === 'string' ? req.body.caption.trim() : '';
+      const defaultCaption = [
+        `📄 <b>سند رسمی قرارداد ${String(enriched.contract_id || cid)}</b>`,
+        enriched.title ? `📌 ${String(enriched.title).replace(/</g, '&lt;').replace(/>/g, '&gt;')}` : '',
+        Number(enriched.amount || 0) > 0 ? `💰 مبلغ: ${Number(enriched.amount).toLocaleString('fa-IR')} تومان` : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const sendResult = await sendTelegramDocumentBuffer({
+        chatId: resolvedChatId,
+        filename,
+        buffer: pdfBuffer,
+        caption: customCaption || defaultCaption,
+      });
+
+      if (!sendResult.ok) {
+        return res.status(sendResult.status).json({
+          success: false,
+          code: sendResult.code,
+          error: sendResult.error,
+          fallback_pdf_url: `/api/bot/deals/${encodeURIComponent(cid)}/pdf?telegram_id=${encodeURIComponent(rawTargetUid)}`,
+        });
+      }
+
+      return res.json({
+        success: true,
+        sent: true,
+        contract_id: String(enriched.contract_id || cid),
+        telegram_id: resolvedChatId,
+        message_id: sendResult.message_id || null,
+        filename,
+        size_bytes: pdfBuffer.length,
+      });
+    } catch (err: any) {
+      console.error('[PDF] Bot send-pdf error:', err?.message || err);
+      return res.status(500).json({ success: false, error: err?.message || 'خطا در ارسال فایل PDF به تلگرام' });
+    }
+  };
+
+  app.post(
+    ['/api/bot/deals/:contractId/send-pdf', '/api/bot/contracts/:contractId/send-pdf'],
+    handleBotSendContractPdf
   );
 
   app.post('/api/deals', async (req, res) => {
