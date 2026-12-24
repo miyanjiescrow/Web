@@ -495,7 +495,9 @@ export default function App() {
   const [pendingInviteTarget, setPendingInviteTarget] = useState<{ contractId: string; token?: string; deferredForAuth?: boolean } | null>(() => {
     try {
       const params = new URLSearchParams(window.location.search);
-      const signDeal = String(params.get('sign_deal') || '').trim();
+      const pathMatch = window.location.pathname.match(/^\/deal\/([^/?#]+)/i);
+      const pathDeal = pathMatch?.[1] ? decodeURIComponent(pathMatch[1]).replace(/\.pdf$/i, '').trim() : '';
+      const signDeal = String(params.get('deal') || params.get('sign_deal') || pathDeal || '').trim();
       const token = String(params.get('token') || '').trim() || undefined;
       if (signDeal) {
         const target = { contractId: signDeal, token };
@@ -1331,6 +1333,10 @@ export default function App() {
       setPendingInviteTarget((prev) => (prev ? { ...prev, deferredForAuth: false } : null));
     }
     const params = new URLSearchParams(window.location.search);
+    const pathDealMatch = window.location.pathname.match(/^\/deal\/([^/?#]+)/i);
+    const pathDealId = pathDealMatch?.[1] ? decodeURIComponent(pathDealMatch[1]).replace(/\.pdf$/i, '').trim() : '';
+    const dealLink = String(params.get('deal') || params.get('sign_deal') || pathDealId || '').trim();
+    const tokenLink = String(params.get('token') || '').trim() || undefined;
     const paymentStatus = params.get('payment_status');
     const payAmt = params.get('amount');
     const payRef = params.get('ref');
@@ -1339,7 +1345,13 @@ export default function App() {
     const scope = params.get('scope') as 'direct' | 'contract' | 'channel' | null;
     const chatId = params.get('chat_id');
 
-    if (paymentStatus === 'success') {
+    if (dealLink) {
+      const target = { contractId: dealLink, token: tokenLink, deferredForAuth: false };
+      try {
+        sessionStorage.setItem('mianji_pending_sign_invite', JSON.stringify({ contractId: dealLink, token: tokenLink }));
+      } catch {}
+      setPendingInviteTarget(target);
+    } else if (paymentStatus === 'success') {
       notify(
         `پرداخت با موفقیت انجام شد${payAmt ? ` (${Number(payAmt).toLocaleString()} تومان)` : ''}${payRef ? ` • کد پیگیری: ${payRef}` : ''}`,
         'success'
@@ -1357,8 +1369,8 @@ export default function App() {
       });
     }
 
-    if (window.location.search) {
-      window.history.replaceState({}, '', window.location.pathname);
+    if (window.location.search || pathDealMatch) {
+      window.history.replaceState({}, '', pathDealMatch ? '/' : window.location.pathname);
     }
   }, [isAuthenticated]);
 
@@ -2608,7 +2620,7 @@ export default function App() {
                   }
                   if (user?.id) await fetchInitialData(user.id);
                 }}
-                onOpenDealDetail={(contractId: string) => {
+                onOpenDealDetail={async (contractId: string) => {
                   try {
                     sessionStorage.removeItem('mianji_pending_sign_invite');
                   } catch {}
@@ -2617,7 +2629,13 @@ export default function App() {
                   if (found) {
                     localStorage.setItem('selected_contract', JSON.stringify(found));
                     setView('detail');
+                    return;
                   }
+                  if (user?.id) {
+                    await fetchInitialData(user.id);
+                  }
+                  localStorage.setItem('selected_contract', JSON.stringify({ contract_id: contractId }));
+                  setView('detail');
                 }}
               />
             )}
@@ -9561,11 +9579,13 @@ function InviteSignModal({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [reviewStep, setReviewStep] = useState(false);
 
   useEffect(() => {
     let active = true;
     setLoading(true);
     setError('');
+    setReviewStep(false);
     fetchDealInvitePreview(target.contractId, target.token)
       .then((data) => {
         if (!active) return;
@@ -9612,9 +9632,13 @@ function InviteSignModal({
       ? 'خریدار / کارفرما (پرداخت‌کننده وجه)'
       : preview?.missing_role === 'seller'
       ? 'فروشنده / مجری (تحویل‌دهنده)'
-      : String(user?.id || '') === String(preview?.buyer_id || '')
+      : preview?.is_caller_buyer || String(user?.id || '') === String(preview?.buyer_id || '')
       ? 'خریدار / کارفرما'
       : 'فروشنده / مجری';
+
+  const buyerSigned = Boolean(preview?.buyer_signed_at);
+  const sellerSigned = Boolean(preview?.seller_signed_at);
+  const isTerminalDeal = preview ? ['completed', 'cancelled'].includes(normalizeDealStatus(preview.status)) : false;
 
   return (
     <motion.div
@@ -9707,6 +9731,21 @@ function InviteSignModal({
                 </div>
               </div>
 
+              <div className="grid grid-cols-2 gap-2 pt-1 text-[10px]">
+                <div className="px-2.5 py-2 rounded-xl bg-white dark:bg-black/20 border border-slate-200/70 dark:border-white/10 flex items-center justify-between gap-2">
+                  <span className="text-slate-500 dark:text-slate-400 truncate">امضای خریدار</span>
+                  <span className={buyerSigned ? 'font-black text-emerald-600 dark:text-emerald-400' : 'font-bold text-amber-600 dark:text-amber-400'}>
+                    {buyerSigned ? 'امضا شده' : 'در انتظار'}
+                  </span>
+                </div>
+                <div className="px-2.5 py-2 rounded-xl bg-white dark:bg-black/20 border border-slate-200/70 dark:border-white/10 flex items-center justify-between gap-2">
+                  <span className="text-slate-500 dark:text-slate-400 truncate">امضای فروشنده</span>
+                  <span className={sellerSigned ? 'font-black text-emerald-600 dark:text-emerald-400' : 'font-bold text-amber-600 dark:text-amber-400'}>
+                    {sellerSigned ? 'امضا شده' : 'در انتظار'}
+                  </span>
+                </div>
+              </div>
+
               {(preview.staged_payment ?? preview.is_milestone) && Array.isArray(preview.milestones) && preview.milestones.length > 0 && (
                 <div className="pt-2 border-t border-slate-200/70 dark:border-white/10 space-y-1.5">
                   <span className="text-[10px] font-black text-slate-500 dark:text-slate-400 block">
@@ -9724,9 +9763,76 @@ function InviteSignModal({
               )}
             </div>
 
-            {['completed', 'cancelled'].includes(normalizeDealStatus(preview.status)) ? (
-              <div className="p-3.5 rounded-2xl bg-slate-100 dark:bg-white/5 text-center text-xs font-bold text-slate-500">
-                این قرارداد پیش‌تر مختومه شده است.
+            {isTerminalDeal ? (
+              <div className="space-y-2.5">
+                <div className="p-3.5 rounded-2xl bg-slate-100 dark:bg-white/5 text-center text-xs font-bold text-slate-500">
+                  این قرارداد پیش‌تر مختومه شده است.
+                </div>
+                {onOpenDealDetail && isAuthenticated && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenDealDetail(preview.contract_id)}
+                    className="w-full h-10 rounded-xl bg-slate-100 dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/15 text-slate-800 dark:text-white text-xs font-black"
+                  >
+                    مشاهده صفحه کامل قرارداد
+                  </button>
+                )}
+              </div>
+            ) : !isAuthenticated ? (
+              <div className="space-y-3">
+                <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/25 text-[11px] font-bold text-amber-600 dark:text-amber-400 leading-relaxed">
+                  برای بررسی نهایی و امضای قانونی این قرارداد به نام خودتان، ابتدا وارد حساب میانجی شوید. پس از ورود همین قرارداد به‌صورت خودکار باز می‌شود.
+                </div>
+                <button
+                  onClick={onRequireAuth}
+                  className="w-full h-12 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black flex items-center justify-center gap-2 shadow-lg shadow-blue-600/25"
+                >
+                  <ShieldCheck size={16} />
+                  <span>بررسی و امضای قرارداد (ورود به حساب)</span>
+                </button>
+              </div>
+            ) : preview.can_claim_and_sign ? (
+              <div className="space-y-3">
+                {!reviewStep ? (
+                  <>
+                    <div className="p-3.5 rounded-2xl bg-blue-500/10 border border-blue-500/25 text-[11px] font-bold text-blue-700 dark:text-blue-300 leading-relaxed">
+                      شرایط، مبلغ و تعهدات قرارداد را بررسی کنید و سپس با فشردن دکمه زیر وارد مرحله امضای دیجیتال شوید. وضعیت امضا بلافاصله در ربات تلگرام نیز به‌روز می‌شود.
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setReviewStep(true)}
+                      className="w-full h-12 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center justify-center gap-2 shadow-lg shadow-emerald-600/20"
+                    >
+                      <ShieldCheck size={16} />
+                      <span>بررسی و امضای قرارداد</span>
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <div className="p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 leading-relaxed">
+                      با نگه‌داشتن دکمه زیر، مفاد قرارداد {preview.contract_id} را به‌عنوان «{roleLabel}» به‌صورت رسمی و دیجیتال امضا می‌کنید.
+                    </div>
+                    <HoldToSignControl
+                      label={
+                        preview.missing_role !== null
+                          ? 'نگه دارید: تایید، عضویت و امضای قرارداد'
+                          : 'نگه دارید: تایید و امضای نهایی قرارداد'
+                      }
+                      busy={submitting}
+                      busyLabel="در حال ثبت امضای دیجیتال..."
+                      onSign={() => handleAction('join_and_sign')}
+                    />
+                  </>
+                )}
+                {preview.missing_role !== null && ['draft', 'pending_party_b'].includes(normalizeDealStatus(preview.status)) && (
+                  <button
+                    disabled={submitting}
+                    onClick={() => handleAction('join_only')}
+                    className="w-full h-10 rounded-xl bg-slate-100 dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/15 text-slate-800 dark:text-white text-[11px] font-bold disabled:opacity-50"
+                  >
+                    فقط پیوستن به پیش‌نویس (بررسی بیشتر در چت)
+                  </button>
+                )}
               </div>
             ) : preview.is_caller_creator ? (
               <div className="space-y-3">
@@ -9768,44 +9874,22 @@ function InviteSignModal({
                   </button>
                 )}
               </div>
-            ) : !isAuthenticated ? (
+            ) : (
               <div className="space-y-3">
-                <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/25 text-[11px] font-bold text-amber-600 dark:text-amber-400 leading-relaxed">
-                  برای امضای قانونی و ثبت نهایی این قرارداد به نام خودتان، ابتدا وارد حساب میانجی شوید (پس از ورود همین صفحه به‌صورت خودکار باز می‌شود).
+                <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/25 text-center text-xs font-bold text-amber-600 dark:text-amber-400">
+                  {preview.caller_already_signed
+                    ? 'شما پیش‌تر این قرارداد را امضا کرده‌اید.'
+                    : 'جایگاه طرف مقابل این قرارداد پیش‌تر تکمیل شده است.'}
                 </div>
-                <button
-                  onClick={onRequireAuth}
-                  className="w-full h-12 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black flex items-center justify-center gap-2 shadow-lg shadow-blue-600/25"
-                >
-                  <ShieldCheck size={16} />
-                  <span>ورود و ادامه برای امضای قرارداد</span>
-                </button>
-              </div>
-            ) : preview.can_claim_and_sign ? (
-              <div className="space-y-3">
-                <HoldToSignControl
-                  label={
-                    preview.missing_role !== null
-                      ? 'نگه دارید: تایید، عضویت و امضای قرارداد'
-                      : 'نگه دارید: تایید و امضای قرارداد'
-                  }
-                  busy={submitting}
-                  busyLabel="در حال ثبت امضای دیجیتال..."
-                  onSign={() => handleAction('join_and_sign')}
-                />
-                {preview.missing_role !== null && ['draft', 'pending_party_b'].includes(normalizeDealStatus(preview.status)) && (
+                {onOpenDealDetail && (preview.is_caller_buyer || preview.is_caller_seller) && (
                   <button
-                    disabled={submitting}
-                    onClick={() => handleAction('join_only')}
-                    className="w-full h-10 rounded-xl bg-slate-100 dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/15 text-slate-800 dark:text-white text-[11px] font-bold disabled:opacity-50"
+                    type="button"
+                    onClick={() => onOpenDealDetail(preview.contract_id)}
+                    className="w-full h-10 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black"
                   >
-                    فقط پیوستن به پیش‌نویس (بررسی بیشتر در چت)
+                    مشاهده صفحه کامل قرارداد
                   </button>
                 )}
-              </div>
-            ) : (
-              <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/25 text-center text-xs font-bold text-amber-600 dark:text-amber-400">
-                جایگاه طرف مقابل این قرارداد پیش‌تر تکمیل شده است.
               </div>
             )}
           </div>

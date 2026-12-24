@@ -228,14 +228,25 @@ export const extractDealInviteFromQr = (rawText: string): { contractId: string; 
   const cleaned = normalizeDigits(String(rawText || '').trim());
   if (!cleaned) return null;
 
-  if (cleaned.includes('sign_deal=') || cleaned.includes('contract_id=')) {
+  if (cleaned.includes('sign_deal=') || cleaned.includes('contract_id=') || cleaned.includes('deal=')) {
     try {
       const parsedUrl = new URL(cleaned.startsWith('http') ? cleaned : `https://mianji.local/${cleaned.replace(/^\/+/, '')}`);
       const contractId = String(
-        parsedUrl.searchParams.get('sign_deal') || parsedUrl.searchParams.get('contract_id') || ''
+        parsedUrl.searchParams.get('deal') ||
+        parsedUrl.searchParams.get('sign_deal') ||
+        parsedUrl.searchParams.get('contract_id') ||
+        ''
       ).trim().toUpperCase();
       const token = String(parsedUrl.searchParams.get('token') || '').trim() || undefined;
       if (contractId) return { contractId, token };
+    } catch {}
+  }
+
+  const dealPathMatch = cleaned.match(/\/deal\/([^/?#\s]+)/i);
+  if (dealPathMatch?.[1]) {
+    try {
+      const contractId = decodeURIComponent(dealPathMatch[1]).replace(/\.pdf$/i, '').trim().toUpperCase();
+      if (contractId) return { contractId };
     } catch {}
   }
 
@@ -298,6 +309,11 @@ export interface DealInvitePreview {
   seller_id: string | null;
   buyer_name?: string;
   seller_name?: string;
+  buyer_signed_at?: string | null;
+  seller_signed_at?: string | null;
+  is_caller_buyer?: boolean;
+  is_caller_seller?: boolean;
+  caller_already_signed?: boolean;
   already_claimed: boolean;
   is_caller_creator: boolean;
   can_claim_and_sign: boolean;

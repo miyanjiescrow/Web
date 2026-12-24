@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import PDFDocument from 'pdfkit';
@@ -19,6 +20,20 @@ export interface ContractPdfOptions {
 
 const FONT_REGULAR_PATH = path.resolve(process.cwd(), 'node_modules/vazirmatn/fonts/ttf/Vazirmatn-Regular.ttf');
 const FONT_BOLD_PATH = path.resolve(process.cwd(), 'node_modules/vazirmatn/fonts/ttf/Vazirmatn-Bold.ttf');
+const LOGO_PRIMARY_PATH = path.resolve(process.cwd(), 'public/pwa-192x192.png');
+const LOGO_FALLBACK_PATH = path.resolve(process.cwd(), 'public/pwa-512x512.png');
+
+export function computeContractDocumentHash(contract: any): string {
+  const payload = {
+    contract_id: String(contract?.contract_id || contract?.id || '').trim(),
+    title: String(contract?.title || '').trim(),
+    amount: Number(contract?.amount || 0),
+    buyer_id: String(contract?.buyer_id ?? '').trim(),
+    seller_id: String(contract?.seller_id ?? '').trim(),
+    created_at: String(contract?.created_at || contract?.createdAt || '').trim(),
+  };
+  return crypto.createHash('sha256').update(JSON.stringify(payload), 'utf8').digest('hex');
+}
 
 const PAGE_W = 595.28; // A4 width in pt
 const PAGE_H = 841.89; // A4 height in pt
@@ -324,6 +339,12 @@ export async function buildContractPdfBuffer(contract: any, opts: ContractPdfOpt
   const verifyUrl =
     opts.verifyUrl || `https://mianji.ir/?contract_id=${encodeURIComponent(cid)}`;
   const issuedAt = formatFaDateTime(opts.issuedAtMs || Date.now());
+  const documentSha256 = computeContractDocumentHash(contract);
+  const logoPath = fs.existsSync(LOGO_PRIMARY_PATH)
+    ? LOGO_PRIMARY_PATH
+    : fs.existsSync(LOGO_FALLBACK_PATH)
+    ? LOGO_FALLBACK_PATH
+    : null;
 
   let qrBuffer: Buffer | null = null;
   try {
@@ -408,9 +429,9 @@ export async function buildContractPdfBuffer(contract: any, opts: ContractPdfOpt
     drawPageChrome(false);
 
     // -------------------------------------------------------------------------
-    // 1. Header Banner Card (Dark Slate with QR Code on Left, Title on Right)
+    // 1. Header Banner Card (Dark Slate: Logo Right, Title Center-Right, QR Left)
     // -------------------------------------------------------------------------
-    const headerHeight = 112;
+    const headerHeight = 116;
     doc.save();
     doc.fillColor('#0f172a').roundedRect(MARGIN_X, y, CONTENT_W, headerHeight, 12).fill();
     doc.restore();
@@ -427,34 +448,52 @@ export async function buildContractPdfBuffer(contract: any, opts: ContractPdfOpt
     setFont(false, 6.8, '#cbd5e1');
     drawRtlText(doc, 'اسکن جهت تایید اصالت', qrX - 4, qrY + qrBoxSize + 3, qrBoxSize + 8, 'center');
 
-    const headerTextX = qrX + qrBoxSize + 16;
-    const headerTextW = CONTENT_W - (qrBoxSize + 44);
+    // Official Mianji Logo on Right Edge of Header
+    const logoSize = logoPath ? 64 : 0;
+    const logoX = MARGIN_X + CONTENT_W - logoSize - 14;
+    const logoY = y + (headerHeight - logoSize) / 2;
+    if (logoPath) {
+      doc.save();
+      doc.roundedRect(logoX, logoY, logoSize, logoSize, 12).fill('#070b14');
+      doc.restore();
+      doc.save();
+      doc.roundedRect(logoX, logoY, logoSize, logoSize, 12).clip();
+      doc.image(logoPath, logoX, logoY, { width: logoSize, height: logoSize });
+      doc.restore();
+      doc.save();
+      doc.strokeColor('#334155').lineWidth(1).roundedRect(logoX, logoY, logoSize, logoSize, 12).stroke();
+      doc.restore();
+    }
+
+    const headerTextX = qrX + qrBoxSize + 14;
+    const headerRightEdge = logoPath ? logoX - 14 : MARGIN_X + CONTENT_W - 16;
+    const headerTextW = Math.max(120, headerRightEdge - headerTextX);
 
     // Brand badge + Status badge
-    setFont(true, 8.5, '#93c5fd');
+    setFont(true, 8.3, '#93c5fd');
     drawRtlText(
       doc,
       `پلتفرم ضمانت معامله امانی میانجی  |  وضعیت: ${statusMeta.label}`,
       headerTextX,
-      y + 15,
+      y + 16,
       headerTextW,
       'right'
     );
 
     setFont(true, 13.5, '#ffffff');
     const titleLines = wrapRtlLines(doc, title, headerTextW).slice(0, 2);
-    let ty = drawWrappedRtlParagraph(doc, titleLines, headerTextX, y + 34, headerTextW, 19, 'right');
+    let ty = drawWrappedRtlParagraph(doc, titleLines, headerTextX, y + 36, headerTextW, 19, 'right');
 
     setFont(false, 8.5, '#e2e8f0');
     const metaLine = `کد قرارداد: ${cid}  ·  دسته‌بندی: ${catMeta.label}`;
-    drawRtlText(doc, metaLine, headerTextX, Math.max(ty + 2, y + 73), headerTextW, 'right');
+    drawRtlText(doc, metaLine, headerTextX, Math.max(ty + 2, y + 75), headerTextW, 'right');
 
     setFont(false, 8, '#cbd5e1');
     drawRtlText(
       doc,
       `تاریخ ثبت قرارداد: ${formatFaDateTime(contract?.created_at || contract?.createdAt)}`,
       headerTextX,
-      y + 90,
+      y + 92,
       headerTextW,
       'right'
     );
@@ -821,31 +860,122 @@ export async function buildContractPdfBuffer(contract: any, opts: ContractPdfOpt
     }
 
     // -------------------------------------------------------------------------
-    // 8. Cryptographic Signature & Verification Footer
+    // 8. Digital Certificate, Official Circular Seal & Real SHA-256 Digest
     // -------------------------------------------------------------------------
-    ensureSpace(64);
+    const certBoxH = 104;
+    ensureSpace(certBoxH + 10);
+
     doc.save();
-    doc.strokeColor('#cbd5e1').lineWidth(0.8).moveTo(MARGIN_X, y).lineTo(MARGIN_X + CONTENT_W, y).stroke();
+    doc.fillColor('#f8fafc').strokeColor('#cbd5e1').lineWidth(0.95);
+    doc.roundedRect(MARGIN_X, y, CONTENT_W, certBoxH, 10).fillAndStroke();
+    doc.fillColor('#047857').roundedRect(MARGIN_X + CONTENT_W - 4, y + 10, 4, certBoxH - 20, 2).fill();
     doc.restore();
 
-    setFont(true, 8.5, '#047857');
+    // Official Circular Stamp / Seal (Left side of certificate card)
+    const sealR = 38;
+    const sealCx = MARGIN_X + 54;
+    const sealCy = y + certBoxH / 2;
+
+    doc.save();
+    doc.translate(sealCx, sealCy);
+    doc.rotate(-10);
+
+    // Translucent stamp background
+    doc.save();
+    doc.fillColor('#ecfdf5').fillOpacity(0.82);
+    doc.circle(0, 0, sealR).fill();
+    doc.restore();
+
+    // Outer thick ring
+    doc.save();
+    doc.strokeColor('#047857').lineWidth(1.9);
+    doc.circle(0, 0, sealR).stroke();
+    doc.restore();
+
+    // Inner double ring
+    doc.save();
+    doc.strokeColor('#047857').lineWidth(0.75);
+    doc.circle(0, 0, sealR - 4).stroke();
+    doc.restore();
+
+    // Subtle dashed inner ring
+    doc.save();
+    doc.strokeColor('#10b981').lineWidth(0.55).dash(2, { space: 2 });
+    doc.circle(0, 0, sealR - 7).stroke();
+    doc.undash();
+    doc.restore();
+
+    // Horizontal rules flanking the verified badge band
+    doc.save();
+    doc.strokeColor('#059669').lineWidth(0.6);
+    doc.moveTo(-26, 3).lineTo(26, 3).stroke();
+    doc.moveTo(-22, 16).lineTo(22, 16).stroke();
+    doc.restore();
+
+    // Top ornament text inside seal
+    setFont(true, 6.2, '#047857');
+    drawRtlText(doc, 'مهر رسمی', -28, -25, 56, 'center', 'rtl');
+
+    // Main brand name in center of seal
+    setFont(true, 13.5, '#065f46');
+    drawRtlText(doc, 'میانجی', -32, -16, 64, 'center', 'rtl');
+
+    // Verified status label inside band
+    setFont(true, 7.6, '#047857');
+    drawRtlText(doc, 'تاییدشده', -28, 4.5, 56, 'center', 'rtl');
+
+    // Contract ID near bottom curve of seal
+    const sealCidFont = cid.length > 15 ? 4.3 : cid.length > 11 ? 4.9 : 5.6;
+    setFont(true, sealCidFont, '#065f46');
+    drawRtlText(doc, cid, -28, 17.5, 56, 'center', 'ltr');
+
+    doc.restore();
+
+    // Certificate text & SHA-256 block (Right side of certificate card)
+    const certTextX = MARGIN_X + 106;
+    const certTextW = CONTENT_W - 122;
+
+    setFont(true, 9, '#047857');
     drawRtlText(
       doc,
-      'این سند به صورت سیستمی و رمزنگاری‌شده از دفترکل امن پلتفرم میانجی استخراج شده است.',
-      MARGIN_X,
-      y + 10,
-      CONTENT_W,
+      'گواهی اصالت و امضای دیجیتال پلتفرم میانجی',
+      certTextX,
+      y + 11,
+      certTextW,
       'right'
     );
 
+    setFont(false, 7.6, '#334155');
+    drawRtlText(
+      doc,
+      'این سند به صورت سیستمی و رمزنگاری‌شده از دفترکل امن پلتفرم میانجی استخراج و مهر شده است.',
+      certTextX,
+      y + 26,
+      certTextW,
+      'right'
+    );
+
+    // SHA-256 Hash Chip (strictly LTR so 64-hex digest stays intact)
+    const hashBoxY = y + 42;
+    const hashBoxH = 22;
+    doc.save();
+    doc.fillColor('#ffffff').strokeColor('#cbd5e1').lineWidth(0.7);
+    doc.roundedRect(certTextX, hashBoxY, certTextW, hashBoxH, 6).fillAndStroke();
+    doc.restore();
+
+    setFont(true, 6.7, '#0f172a');
+    drawRtlText(doc, `SHA-256: ${documentSha256}`, certTextX + 8, hashBoxY + 6.5, certTextW - 16, 'center', 'ltr');
+
     if (contract?.buyer_signature_hash || contract?.seller_signature_hash) {
-      setFont(false, 7.5, '#64748b');
+      setFont(false, 6.8, '#64748b');
       const sigLine = `SIG-B: ${contract.buyer_signature_hash || '—'}  |  SIG-S: ${contract.seller_signature_hash || '—'}`;
-      drawRtlText(doc, sigLine, MARGIN_X, y + 26, CONTENT_W, 'left', 'ltr');
+      drawRtlText(doc, sigLine, certTextX, y + 69, certTextW, 'left', 'ltr');
     }
 
-    setFont(false, 7.8, '#64748b');
-    drawRtlText(doc, `نشانی استعلام اصالت: ${verifyUrl}`, MARGIN_X, y + 40, CONTENT_W, 'right', 'rtl');
+    setFont(false, 7.3, '#475569');
+    drawRtlText(doc, `نشانی استعلام اصالت: ${verifyUrl}`, certTextX, y + 83, certTextW, 'right', 'rtl');
+
+    y += certBoxH + 8;
 
     doc.end();
   });

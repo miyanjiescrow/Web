@@ -47,7 +47,7 @@ import {
   isTerminalStatus,
   buildTelegramBotDealLink,
 } from './src/lib/dealSync';
-import { buildContractPdfBuffer } from './src/lib/contractPdf';
+import { buildContractPdfBuffer, computeContractDocumentHash } from './src/lib/contractPdf';
 import {
   AdminPermissionKey,
   DEFAULT_ADMIN_PERMISSIONS,
@@ -8139,6 +8139,7 @@ async function bootstrap() {
       `${req.headers['x-forwarded-proto'] || req.protocol || 'https'}://${req.headers['x-forwarded-host'] || req.get('host') || 'mianji.ir'}`;
     const cleanCid = String(enriched.contract_id || cid).replace(/[^a-zA-Z0-9_-]/g, '_');
     const verifyUrl = `${String(origin).replace(/\/+$/, '')}/?contract_id=${encodeURIComponent(String(enriched.contract_id || cid))}`;
+    const documentSha256 = computeContractDocumentHash(enriched);
     const pdfBuffer = await buildContractPdfBuffer(enriched, { verifyUrl });
     return {
       enriched,
@@ -8146,6 +8147,7 @@ async function bootstrap() {
       filename: `Mianji-Contract-${cleanCid}.pdf`,
       pdfBuffer,
       verifyUrl,
+      documentSha256,
     };
   };
 
@@ -8220,11 +8222,12 @@ async function bootstrap() {
         return res.status(401).json({ success: false, error: 'برای دانلود PDF قرارداد باید وارد حساب خود شوید یا لینک معتبر داشته باشید.' });
       }
 
-      const { filename, pdfBuffer } = await buildDealPdfResult(req, cid, deal);
+      const { filename, pdfBuffer, documentSha256 } = await buildDealPdfResult(req, cid, deal);
 
       res.setHeader('Content-Type', 'application/pdf');
       res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
       res.setHeader('Content-Length', String(pdfBuffer.length));
+      res.setHeader('X-Document-SHA256', documentSha256);
       res.setHeader('Cache-Control', 'no-store');
       return res.send(pdfBuffer);
     } catch (err: any) {
@@ -8281,12 +8284,13 @@ async function bootstrap() {
         return res.status(400).json({ success: false, error: 'شناسه چت تلگرام معتبر برای این کاربر یافت نشد.' });
       }
 
-      const { enriched, filename, pdfBuffer } = await buildDealPdfResult(req, cid, deal);
+      const { enriched, filename, pdfBuffer, documentSha256 } = await buildDealPdfResult(req, cid, deal);
       const customCaption = typeof req.body?.caption === 'string' ? req.body.caption.trim() : '';
       const defaultCaption = [
         `📄 <b>سند رسمی قرارداد ${String(enriched.contract_id || cid)}</b>`,
         enriched.title ? `📌 ${String(enriched.title).replace(/</g, '&lt;').replace(/>/g, '&gt;')}` : '',
         Number(enriched.amount || 0) > 0 ? `💰 مبلغ: ${Number(enriched.amount).toLocaleString('fa-IR')} تومان` : '',
+        `🔐 SHA-256: <code>${documentSha256.slice(0, 16)}…</code>`,
       ]
         .filter(Boolean)
         .join('\n');
@@ -8303,6 +8307,7 @@ async function bootstrap() {
           success: false,
           code: sendResult.code,
           error: sendResult.error,
+          document_sha256: documentSha256,
           fallback_pdf_url: `/api/bot/deals/${encodeURIComponent(cid)}/pdf?telegram_id=${encodeURIComponent(rawTargetUid)}`,
         });
       }
@@ -8314,6 +8319,7 @@ async function bootstrap() {
         telegram_id: resolvedChatId,
         message_id: sendResult.message_id || null,
         filename,
+        document_sha256: documentSha256,
         size_bytes: pdfBuffer.length,
       });
     } catch (err: any) {
@@ -8698,13 +8704,18 @@ async function bootstrap() {
           seller_id: enriched.seller_id,
           buyer_name: enriched.buyer_name,
           seller_name: enriched.seller_name,
+          buyer_signed_at: enriched.buyer_signed_at || null,
+          seller_signed_at: enriched.seller_signed_at || null,
+          is_caller_buyer: isCallerBuyer,
+          is_caller_seller: isCallerSeller,
+          caller_already_signed: Boolean((isCallerBuyer && enriched.buyer_signed_at) || (isCallerSeller && enriched.seller_signed_at)),
           already_claimed: !buyerPending && !sellerPending,
           is_caller_creator: isCallerCreator,
           can_claim_and_sign:
             !isTerminalStatus(normStatus) &&
             ((missingRole !== null && !isCallerCreator) ||
               (missingRole === null &&
-                ['draft', 'pending_party_b'].includes(normStatus) &&
+                ['draft', 'pending_party_b', 'awaiting_payment'].includes(normStatus) &&
                 ((isCallerBuyer && !enriched.buyer_signed_at) || (isCallerSeller && !enriched.seller_signed_at)))),
         },
       });
@@ -8798,8 +8809,13 @@ async function bootstrap() {
       const actorPhone = normalizeIranPhone(String(actor.phone_number || '')) || null;
       const actorNationalId = actor.national_id ? normalizeDigits(String(actor.national_id)) : null;
 
-      const shouldSign = action !== 'join_only' && ['draft', 'pending_party_b'].includes(curStatus);
       const actorRoleInDeal: 'buyer' | 'seller' = joinedAs || (isAlreadyBuyer ? 'buyer' : 'seller');
+      const actorMissingSignature =
+        actorRoleInDeal === 'buyer' ? !deal.buyer_signed_at : !deal.seller_signed_at;
+      const shouldSign =
+        action !== 'join_only' &&
+        (['draft', 'pending_party_b'].includes(curStatus) ||
+          (curStatus === 'awaiting_payment' && actorMissingSignature));
       const sigHash = shouldSign ? makeSignatureHash(cid, storedActorId, actorRoleInDeal, nowIso) : null;
 
       const buyerSignedAt = actorRoleInDeal === 'buyer' && shouldSign ? nowIso : (deal.buyer_signed_at ?? null);
@@ -8809,7 +8825,8 @@ async function bootstrap() {
       const buyerSigHash = actorRoleInDeal === 'buyer' && sigHash ? sigHash : (deal.buyer_signature_hash ?? null);
       const sellerSigHash = actorRoleInDeal === 'seller' && sigHash ? sigHash : (deal.seller_signature_hash ?? null);
 
-      const nextStatus = shouldSign ? 'awaiting_payment' : curStatus;
+      const nextStatus =
+        shouldSign && ['draft', 'pending_party_b'].includes(curStatus) ? 'awaiting_payment' : curStatus;
       const prevTimeline = Array.isArray(deal.timeline) ? deal.timeline : [];
       const prevHistory = Array.isArray(deal.history) ? deal.history : [];
       const joinNote = hasPendingSlot
