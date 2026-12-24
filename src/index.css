@@ -225,23 +225,27 @@
     border-color: transparent;
   }
 
-  /* Refined Telegram-inspired geometric lattice & ambient wallpaper pattern */
+  /* Mianji Persian historical landmarks & Achaemenid motifs seamless chat wallpaper */
   .tg-wallpaper {
     background-color: #eef2f7;
     background-image:
-      radial-gradient(circle at 18% 20%, rgba(51, 144, 236, 0.08), transparent 46%),
-      radial-gradient(circle at 82% 78%, rgba(37, 99, 235, 0.06), transparent 48%),
-      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='64' viewBox='0 0 64 64'%3E%3Cg fill='none' stroke='%233390ec' stroke-opacity='0.09' stroke-width='1'%3E%3Cpath d='M32 6L58 32L32 58L6 32Z'/%3E%3Ccircle cx='32' cy='32' r='5'/%3E%3Ccircle cx='8' cy='8' r='1.5' fill='%233390ec' fill-opacity='0.14' stroke='none'/%3E%3Ccircle cx='56' cy='56' r='1.5' fill='%233390ec' fill-opacity='0.14' stroke='none'/%3E%3C/g%3E%3C/svg%3E");
-    background-size: 100% 100%, 100% 100%, 64px 64px;
+      radial-gradient(circle at 16% 18%, rgba(51, 144, 236, 0.08), transparent 46%),
+      radial-gradient(circle at 84% 82%, rgba(180, 130, 50, 0.07), transparent 48%),
+      url("/assets/mianji-persian-pattern-light.svg");
+    background-size: 100% 100%, 100% 100%, 380px 380px;
+    background-repeat: no-repeat, no-repeat, repeat;
+    background-position: center, center, top left;
   }
 
   .dark .tg-wallpaper {
     background-color: #0b0e14;
     background-image:
-      radial-gradient(circle at 20% 16%, rgba(51, 144, 236, 0.11), transparent 46%),
-      radial-gradient(circle at 82% 82%, rgba(99, 102, 241, 0.07), transparent 48%),
-      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='64' viewBox='0 0 64 64'%3E%3Cg fill='none' stroke='%23ffffff' stroke-opacity='0.06' stroke-width='0.9'%3E%3Cpath d='M32 6L58 32L32 58L6 32Z'/%3E%3Ccircle cx='32' cy='32' r='5'/%3E%3Ccircle cx='8' cy='8' r='1.5' fill='%2338bdf8' fill-opacity='0.18' stroke='none'/%3E%3Ccircle cx='56' cy='56' r='1.5' fill='%23ffffff' fill-opacity='0.14' stroke='none'/%3E%3C/g%3E%3C/svg%3E");
-    background-size: 100% 100%, 100% 100%, 64px 64px;
+      radial-gradient(circle at 18% 16%, rgba(51, 144, 236, 0.11), transparent 46%),
+      radial-gradient(circle at 82% 84%, rgba(217, 168, 78, 0.075), transparent 48%),
+      url("/assets/mianji-persian-pattern-dark.svg");
+    background-size: 100% 100%, 100% 100%, 380px 380px;
+    background-repeat: no-repeat, no-repeat, repeat;
+    background-position: center, center, top left;
   }
 }
 
