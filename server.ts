@@ -10663,7 +10663,26 @@ async function bootstrap() {
         });
 
         if (!getOnlineUserIds().includes(rid)) {
-          void notifyTelegramUser(rid, `${contextHeader}\n\n${previewLabel}`);
+          void (async () => {
+            try {
+              const recipientUser = await getUserById(rid).catch(() => null);
+              const rawName = String(
+                recipientUser?.full_name ||
+                  recipientUser?.name ||
+                  recipientUser?.first_name ||
+                  recipientUser?.display_name ||
+                  ''
+              ).trim();
+              const safeName = rawName
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;');
+              const shortTgNotice = safeName
+                ? `💬 ${safeName} عزیز، یک پیام جدید توی گفتگوی میانجی دارید.`
+                : '💬 کاربر عزیز، یک پیام جدید توی گفتگوی میانجی دارید.';
+              await notifyTelegramUser(recipientUser || rid, shortTgNotice);
+            } catch {}
+          })();
         }
       }
       if (scope === 'direct' && chatId.startsWith('support_')) {
