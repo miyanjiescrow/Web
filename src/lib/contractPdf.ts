@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import PDFDocument from 'pdfkit';
-import { rtlText, textBidi } from 'bidi-shaper/pdfkit';
 import QRCode from 'qrcode';
 import { format as formatJalali } from 'date-fns-jalali';
 import {
@@ -54,17 +53,145 @@ export function formatFaDateTime(raw?: unknown): string {
   }
 }
 
+const RTL_CHAR_RE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
+const LTR_CONTENT_RE = /[A-Za-z0-9:/._?=&%#+@-]/;
+
+function normalizePdfText(input: unknown): string {
+  return String(input ?? '')
+    .replace(/\u200F|\u200E|\u202A|\u202B|\u202C|\u202D|\u202E|\u2066|\u2067|\u2068|\u2069/g, '')
+    .replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/\u066A/g, '%')
+    .replace(/\u066C/g, ',')
+    .replace(/\u066B/g, '.');
+}
+
+function mirrorRtlBracket(ch: string): string {
+  switch (ch) {
+    case '(':
+      return ')';
+    case ')':
+      return '(';
+    case '[':
+      return ']';
+    case ']':
+      return '[';
+    case '{':
+      return '}';
+    case '}':
+      return '{';
+    case '«':
+      return '»';
+    case '»':
+      return '«';
+    default:
+      return ch;
+  }
+}
+
+interface VisualToken {
+  text: string;
+  gapBefore: boolean;
+}
+
+/**
+ * Splits a single logical RTL line into visual tokens ordered RIGHT-to-LEFT.
+ *
+ * Compatible with pdfkit 0.21.0 + fontkit 3.1.1:
+ * - Individual Persian words are shaped and visually ordered by fontkit natively.
+ * - ASCII digits, contract IDs, phone numbers, dates, and URLs remain strictly LTR.
+ * - Leading/trailing neutral punctuation and brackets are detached so brackets wrap
+ *   around their enclosed phrase and colons/periods sit on the visual LEFT edge.
+ */
+function tokenizeRtlVisual(raw: string): VisualToken[] {
+  const clean = normalizePdfText(raw).trim();
+  if (!clean) return [];
+
+  const rawWords = clean.split(/\s+/).filter(Boolean);
+  const tokens: VisualToken[] = [];
+
+  for (let wi = 0; wi < rawWords.length; wi++) {
+    let core = rawWords[wi];
+    const lead: string[] = [];
+    const trail: string[] = [];
+
+    // Detach leading opening brackets/quotes
+    while (core.length > 0 && /^[(\[{«"']$/.test(core[0])) {
+      lead.push(mirrorRtlBracket(core[0]));
+      core = core.slice(1);
+    }
+
+    // Detach trailing punctuation & closing brackets (unless the token is a pure URL/path)
+    const isUrl = /^(https?:\/\/|www\.)/i.test(core);
+    if (!isUrl) {
+      while (core.length > 0 && /[)\]}»"'.,،؛:!؟]$/.test(core[core.length - 1])) {
+        const ch = core[core.length - 1];
+        trail.unshift(mirrorRtlBracket(ch));
+        core = core.slice(0, -1);
+      }
+    }
+
+    const pushToken = (text: string, gapBefore: boolean) => {
+      if (!text) return;
+      tokens.push({ text, gapBefore });
+    };
+
+    const isFirstInWord = wi > 0;
+    let firstPiece = true;
+    for (const ch of lead) {
+      pushToken(ch, firstPiece ? isFirstInWord : false);
+      firstPiece = false;
+    }
+
+    if (core) {
+      const coreIsPureLtr = !RTL_CHAR_RE.test(core) && LTR_CONTENT_RE.test(core) && !/^[|·—–-]+$/.test(core);
+      const prev = tokens[tokens.length - 1];
+      const canMergeLtr =
+        firstPiece &&
+        isFirstInWord &&
+        coreIsPureLtr &&
+        prev &&
+        !RTL_CHAR_RE.test(prev.text) &&
+        LTR_CONTENT_RE.test(prev.text) &&
+        !/^[|·—–\-()\[\]{}«»"'.,،؛:!؟]+$/.test(prev.text);
+
+      if (canMergeLtr) {
+        prev.text = `${prev.text} ${core}`;
+      } else {
+        pushToken(core, firstPiece ? isFirstInWord : false);
+      }
+      firstPiece = false;
+    }
+
+    for (const ch of trail) {
+      pushToken(ch, firstPiece ? isFirstInWord : false);
+      firstPiece = false;
+    }
+  }
+
+  return tokens;
+}
+
 function measureRtlWidth(doc: PDFKit.PDFDocument, text: string): number {
-  if (!text) return 0;
+  const clean = normalizePdfText(text);
+  if (!clean) return 0;
   try {
-    return doc.widthOfString(rtlText(text, { direction: 'rtl' }), { features: [] } as any);
+    const tokens = tokenizeRtlVisual(clean);
+    if (tokens.length === 0) return 0;
+    const spaceW = doc.widthOfString(' ') || 3;
+    let total = 0;
+    for (const tok of tokens) {
+      if (tok.gapBefore) total += spaceW;
+      total += doc.widthOfString(tok.text);
+    }
+    return total;
   } catch {
-    return doc.widthOfString(text);
+    return doc.widthOfString(clean);
   }
 }
 
 function wrapRtlLines(doc: PDFKit.PDFDocument, rawText: string, maxWidth: number): string[] {
-  const normalized = String(rawText ?? '')
+  const normalized = normalizePdfText(rawText)
     .replace(/\r\n/g, '\n')
     .replace(/\r/g, '\n');
   const paragraphs = normalized.split('\n');
@@ -119,19 +246,46 @@ function wrapRtlLines(doc: PDFKit.PDFDocument, rawText: string, maxWidth: number
 
 function drawRtlText(
   doc: PDFKit.PDFDocument,
-  text: string,
+  rawText: string,
   x: number,
   y: number,
   width: number,
   align: 'right' | 'center' | 'left' = 'right',
   direction: 'rtl' | 'ltr' | 'auto' = 'rtl'
 ) {
-  textBidi(doc as any, String(text ?? ''), x, y, {
-    width,
-    align,
-    lineBreak: false,
-    bidi: { direction },
-  });
+  const text = normalizePdfText(rawText).trim();
+  if (!text) return;
+
+  const useLtr = direction === 'ltr' || (direction === 'auto' && !RTL_CHAR_RE.test(text)) || !RTL_CHAR_RE.test(text);
+  if (useLtr) {
+    doc.text(text, x, y, { width, align, lineBreak: false });
+    return;
+  }
+
+  const tokens = tokenizeRtlVisual(text);
+  if (tokens.length === 0) return;
+
+  const spaceW = doc.widthOfString(' ') || 3;
+  const widths = tokens.map((tok) => doc.widthOfString(tok.text));
+  let totalW = 0;
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i].gapBefore) totalW += spaceW;
+    totalW += widths[i];
+  }
+
+  let cursorRight = x + width;
+  if (align === 'center') {
+    cursorRight = x + (width + totalW) / 2;
+  } else if (align === 'left') {
+    cursorRight = x + totalW;
+  }
+
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (tok.gapBefore) cursorRight -= spaceW;
+    cursorRight -= widths[i];
+    doc.text(tok.text, cursorRight, y, { lineBreak: false });
+  }
 }
 
 function drawWrappedRtlParagraph(
@@ -691,7 +845,7 @@ export async function buildContractPdfBuffer(contract: any, opts: ContractPdfOpt
     }
 
     setFont(false, 7.8, '#64748b');
-    drawRtlText(doc, `نشانی استعلام اصالت: ${verifyUrl}`, MARGIN_X, y + 40, CONTENT_W, 'left', 'ltr');
+    drawRtlText(doc, `نشانی استعلام اصالت: ${verifyUrl}`, MARGIN_X, y + 40, CONTENT_W, 'right', 'rtl');
 
     doc.end();
   });
