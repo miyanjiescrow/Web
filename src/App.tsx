@@ -16,7 +16,7 @@ import {
   Phone, PhoneOff, PhoneIncoming, Video, VideoOff, MicOff, Volume2,
   Monitor, Smartphone, Globe, Edit3, Briefcase, ShoppingBag, Code, Palette,
   Database, Download, Upload, AlertTriangle, Printer, FileSpreadsheet, Activity, Server, BookOpen,
-  Eye, EyeOff, ArrowDownLeft
+  Eye, EyeOff, ArrowDownLeft, ZoomIn, ZoomOut, RotateCw, RefreshCw
 } from 'lucide-react';
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
 import { QRCodeSVG } from 'qrcode.react';
@@ -510,6 +510,22 @@ export default function App() {
       return null;
     }
   });
+  const [pendingAdminTab, setPendingAdminTab] = useState<'receipts' | 'manage_users' | 'kyc' | 'support' | 'finance' | 'deals' | 'users' | 'readiness' | null>(() => {
+    try {
+      const valid = new Set(['receipts', 'manage_users', 'kyc', 'support', 'finance', 'deals', 'users', 'readiness']);
+      const params = new URLSearchParams(window.location.search);
+      const qTab = String(params.get('tab') || '').trim().toLowerCase();
+      if (qTab && valid.has(qTab)) {
+        sessionStorage.setItem('mianji_pending_admin_tab', qTab);
+        return qTab as any;
+      }
+      const saved = String(sessionStorage.getItem('mianji_pending_admin_tab') || '').trim().toLowerCase();
+      return saved && valid.has(saved) ? (saved as any) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [activeAdminInitialTab, setActiveAdminInitialTab] = useState<'receipts' | 'manage_users' | 'kyc' | 'support' | 'finance' | 'deals' | 'users' | 'readiness' | null>(null);
 
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [isOtpSent, setIsOtpSent] = useState(false);
@@ -1337,6 +1353,9 @@ export default function App() {
     const pathDealId = pathDealMatch?.[1] ? decodeURIComponent(pathDealMatch[1]).replace(/\.pdf$/i, '').trim() : '';
     const dealLink = String(params.get('deal') || params.get('sign_deal') || pathDealId || '').trim();
     const tokenLink = String(params.get('token') || '').trim() || undefined;
+    const validAdminTabs = new Set(['receipts', 'manage_users', 'kyc', 'support', 'finance', 'deals', 'users', 'readiness']);
+    const qTabRaw = String(params.get('tab') || '').trim().toLowerCase();
+    const resolvedAdminTab = (validAdminTabs.has(qTabRaw) ? qTabRaw : pendingAdminTab) as any;
     const paymentStatus = params.get('payment_status');
     const payAmt = params.get('amount');
     const payRef = params.get('ref');
@@ -1351,6 +1370,31 @@ export default function App() {
         sessionStorage.setItem('mianji_pending_sign_invite', JSON.stringify({ contractId: dealLink, token: tokenLink }));
       } catch {}
       setPendingInviteTarget(target);
+    } else if (resolvedAdminTab && user?.role) {
+      try {
+        sessionStorage.removeItem('mianji_pending_admin_tab');
+      } catch {}
+      setPendingAdminTab(null);
+      const isAllowed =
+        resolvedAdminTab === 'receipts'
+          ? hasAdminPermission(user, 'manage_receipts') || hasAdminPermission(user, 'manage_finance')
+          : resolvedAdminTab === 'kyc'
+          ? hasAdminPermission(user, 'manage_kyc')
+          : resolvedAdminTab === 'support'
+          ? hasAdminPermission(user, 'manage_support')
+          : resolvedAdminTab === 'finance'
+          ? hasAdminPermission(user, 'manage_finance')
+          : resolvedAdminTab === 'deals'
+          ? hasAdminPermission(user, 'manage_disputes')
+          : resolvedAdminTab === 'manage_users'
+          ? hasAdminPermission(user, 'manage_users')
+          : user.role === 'owner';
+      if (isAllowed) {
+        setActiveAdminInitialTab(resolvedAdminTab);
+        setView('admin');
+      } else {
+        notify('شما مجوز دسترسی به این بخش از پنل مدیریت را ندارید.', 'error');
+      }
     } else if (paymentStatus === 'success') {
       notify(
         `پرداخت با موفقیت انجام شد${payAmt ? ` (${Number(payAmt).toLocaleString()} تومان)` : ''}${payRef ? ` • کد پیگیری: ${payRef}` : ''}`,
@@ -1372,7 +1416,7 @@ export default function App() {
     if (window.location.search || pathDealMatch) {
       window.history.replaceState({}, '', pathDealMatch ? '/' : window.location.pathname);
     }
-  }, [isAuthenticated]);
+  }, [isAuthenticated, user?.id, user?.role, pendingAdminTab]);
 
   // First-login onboarding tutorial trigger (per user)
   useEffect(() => {
@@ -2441,6 +2485,8 @@ export default function App() {
                   notify={notify}
                   onImpersonate={handleImpersonateUser}
                   onLimitsUpdated={setPlatformLimits}
+                  initialTab={activeAdminInitialTab}
+                  onInitialTabConsumed={() => setActiveAdminInitialTab(null)}
                 />
               )}
             </AnimatePresence>
@@ -10804,12 +10850,16 @@ function TelegramReceiptImage({
   src,
   alt,
   className,
+  style,
 }: {
   src: string;
   alt: string;
   className?: string;
+  style?: React.CSSProperties;
 }) {
-  const isProxy = typeof src === 'string' && src.startsWith('/api/telegram/file/');
+  const isProxy =
+    typeof src === 'string' &&
+    (src.startsWith('/api/telegram/file/') || src.startsWith('/api/admin/receipts/'));
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
 
@@ -10849,13 +10899,13 @@ function TelegramReceiptImage({
   }, [src, isProxy]);
 
   if (!isProxy) {
-    return <img src={src} alt={alt} className={className} />;
+    return <img src={src} alt={alt} className={className} style={style} draggable={false} />;
   }
   if (failed) {
     return (
       <div className={`${className || ''} flex flex-col items-center justify-center gap-1 bg-slate-100 dark:bg-white/5 text-slate-400 p-2 text-center`}>
         <ImageIcon size={18} />
-        <span className="text-[9px] font-bold leading-tight">عدم دسترسی به تصویر تلگرام</span>
+        <span className="text-[9px] font-bold leading-tight">عدم دسترسی به تصویر فیش</span>
       </div>
     );
   }
@@ -10866,7 +10916,156 @@ function TelegramReceiptImage({
       </div>
     );
   }
-  return <img src={blobUrl} alt={alt} className={className} />;
+  return <img src={blobUrl} alt={alt} className={className} style={style} draggable={false} />;
+}
+
+function ReceiptZoomModal({
+  src,
+  onClose,
+}: {
+  src: string;
+  onClose: () => void;
+}) {
+  const [zoom, setZoom] = useState(1);
+  const [rotation, setRotation] = useState(0);
+  const [offset, setOffset] = useState({ x: 0, y: 0 });
+  const [dragging, setDragging] = useState(false);
+  const dragStartRef = useRef<{ x: number; y: number; ox: number; oy: number } | null>(null);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+      if (e.key === '+' || e.key === '=') setZoom((z) => Math.min(4, +(z + 0.25).toFixed(2)));
+      if (e.key === '-') setZoom((z) => Math.max(0.75, +(z - 0.25).toFixed(2)));
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  const resetView = () => {
+    setZoom(1);
+    setRotation(0);
+    setOffset({ x: 0, y: 0 });
+  };
+
+  return (
+    <div
+      onClick={onClose}
+      className="fixed inset-0 bg-black/90 backdrop-blur-md z-[1300] flex flex-col items-center justify-center p-4 sm:p-6"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-4xl bg-[#0e1420] border border-white/15 rounded-3xl overflow-hidden flex flex-col shadow-2xl"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-white/10 bg-[#131924]">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setZoom((z) => Math.min(4, +(z + 0.35).toFixed(2)))}
+              title="بزرگ‌نمایی"
+              className="h-9 px-3 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold inline-flex items-center gap-1"
+            >
+              <ZoomIn size={15} />
+              <span className="hidden sm:inline">بزرگ‌نمایی</span>
+            </button>
+            <span dir="ltr" className="px-2.5 py-1 rounded-lg bg-black/30 text-[11px] font-mono font-bold text-slate-200 tabular-nums">
+              {Math.round(zoom * 100)}%
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setZoom((z) => {
+                  const next = Math.max(0.75, +(z - 0.35).toFixed(2));
+                  if (next <= 1) setOffset({ x: 0, y: 0 });
+                  return next;
+                });
+              }}
+              title="کوچک‌نمایی"
+              className="h-9 px-3 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold inline-flex items-center gap-1"
+            >
+              <ZoomOut size={15} />
+              <span className="hidden sm:inline">کوچک‌نمایی</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setRotation((r) => (r + 90) % 360)}
+              title="چرخش ۹۰ درجه"
+              className="h-9 px-3 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold inline-flex items-center gap-1"
+            >
+              <RotateCw size={15} />
+              <span className="hidden sm:inline">چرخش</span>
+            </button>
+            <button
+              type="button"
+              onClick={resetView}
+              title="بازنشانی"
+              className="h-9 px-3 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 text-xs font-bold inline-flex items-center gap-1"
+            >
+              <RefreshCw size={14} />
+              <span className="hidden sm:inline">بازنشانی</span>
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="w-9 h-9 rounded-full bg-white/10 hover:bg-rose-500/30 text-white flex items-center justify-center"
+            title="بستن"
+          >
+            <X size={18} />
+          </button>
+        </div>
+        <div
+          onWheel={(e) => {
+            e.preventDefault();
+            const delta = e.deltaY < 0 ? 0.2 : -0.2;
+            setZoom((z) => {
+              const next = Math.max(0.75, Math.min(4, +(z + delta).toFixed(2)));
+              if (next <= 1) setOffset({ x: 0, y: 0 });
+              return next;
+            });
+          }}
+          onDoubleClick={() => {
+            if (zoom > 1) {
+              setZoom(1);
+              setOffset({ x: 0, y: 0 });
+            } else {
+              setZoom(2.2);
+            }
+          }}
+          onPointerDown={(e) => {
+            if (zoom <= 1) return;
+            setDragging(true);
+            dragStartRef.current = { x: e.clientX, y: e.clientY, ox: offset.x, oy: offset.y };
+            (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+          }}
+          onPointerMove={(e) => {
+            if (!dragging || !dragStartRef.current) return;
+            setOffset({
+              x: dragStartRef.current.ox + (e.clientX - dragStartRef.current.x),
+              y: dragStartRef.current.oy + (e.clientY - dragStartRef.current.y),
+            });
+          }}
+          onPointerUp={() => {
+            setDragging(false);
+            dragStartRef.current = null;
+          }}
+          className={`relative w-full h-[72vh] overflow-hidden flex items-center justify-center bg-[#090d14] select-none ${zoom > 1 ? (dragging ? 'cursor-grabbing' : 'cursor-grab') : 'cursor-zoom-in'}`}
+        >
+          <TelegramReceiptImage
+            src={src}
+            alt="پیش‌نمایش تصویر فیش"
+            className="max-w-full max-h-full object-contain transition-transform duration-150"
+            style={{
+              transform: `translate(${offset.x}px, ${offset.y}px) scale(${zoom}) rotate(${rotation}deg)`,
+            }}
+          />
+        </div>
+        <div className="px-4 py-2 text-[10px] text-slate-400 text-center bg-[#131924] border-t border-white/10">
+          برای بزرگ‌نمایی دوبار کلیک کنید یا از غلتک ماوس استفاده نمایید؛ هنگام بزرگ‌نمایی می‌توانید تصویر را جابه‌جا کنید.
+        </div>
+      </div>
+    </div>
+  );
 }
 
 function AdminPanelView({
@@ -10879,7 +11078,9 @@ function AdminPanelView({
   setView,
   notify,
   onImpersonate,
-  onLimitsUpdated
+  onLimitsUpdated,
+  initialTab,
+  onInitialTabConsumed,
 }: {
   user: UserProfile | null;
   contracts: Contract[];
@@ -10903,6 +11104,8 @@ function AdminPanelView({
   notify: (m: string, t?: ToastState['type']) => void;
   onImpersonate: (payload: { user: any; customToken?: string | null; sessionToken?: string | null }) => Promise<void>;
   onLimitsUpdated: (limits: PlatformLimits) => void;
+  initialTab?: 'receipts' | 'manage_users' | 'kyc' | 'support' | 'finance' | 'deals' | 'users' | 'readiness' | null;
+  onInitialTabConsumed?: () => void;
 }) {
   const isOwner = user?.role === 'owner';
   const isSupportRole = user?.role === 'support';
@@ -10924,10 +11127,20 @@ function AdminPanelView({
     return isOwner ? 'users' : 'receipts';
   };
 
-  const [activeTab, setActiveTab] = useState<AdminTabKey>(firstPermittedTab);
+  const [activeTab, setActiveTab] = useState<AdminTabKey>(() => {
+    if (initialTab) return initialTab;
+    return firstPermittedTab();
+  });
+  useEffect(() => {
+    if (!initialTab) return;
+    setActiveTab(initialTab);
+    onInitialTabConsumed?.();
+  }, [initialTab]);
+
   const [unifiedReceipts, setUnifiedReceipts] = useState<any[]>([]);
   const [receiptFilter, setReceiptFilter] = useState<'pending' | 'approved' | 'rejected' | 'all'>('pending');
   const [receiptTypeFilter, setReceiptTypeFilter] = useState<'all' | 'wallet' | 'contract' | 'milestone' | 'extra_edit'>('all');
+  const [receiptSearchQuery, setReceiptSearchQuery] = useState('');
   const [receiptLast4Query, setReceiptLast4Query] = useState('');
   const [receiptAmountQuery, setReceiptAmountQuery] = useState('');
   const [receiptAmountOverrideMap, setReceiptAmountOverrideMap] = useState<Record<string, string>>({});
@@ -11389,9 +11602,13 @@ function AdminPanelView({
   ) => {
     const id = String(receipt.id);
     const reason = (receiptRejectReasonMap[id] || '').trim();
+    if (decision === 'rejected' && !reason) {
+      notify('وارد کردن دلیل رد فیش الزامی است.', 'error');
+      return;
+    }
     const bodyPayload: Record<string, any> = {
       decision,
-      ...(decision === 'rejected' && reason ? { reason, reject_reason: reason } : {}),
+      ...(decision === 'rejected' ? { reason, reject_reason: reason } : {}),
       ...(decision === 'approved' && overrideAmount && overrideAmount > 0 ? { amount: Math.round(overrideAmount) } : {}),
     };
     setBusyId(id);
@@ -11400,7 +11617,7 @@ function AdminPanelView({
         receipt.source_table === 'wallet_requests'
           ? `/api/admin/wallet-requests/${encodeURIComponent(id)}/decide`
           : `/api/admin/pending-receipts/${encodeURIComponent(id)}/decide`;
-      const res = await apiFetch<{ success: boolean; receipt?: any; request?: any; deal?: Contract }>(endpoint, {
+      const res = await apiFetch<{ success: boolean; receipt?: any; request?: any; deal?: Contract; bot_notified?: boolean }>(endpoint, {
         method: 'POST',
         body: JSON.stringify(bodyPayload),
       });
@@ -11415,12 +11632,13 @@ function AdminPanelView({
         }
         setReceiptRejectReasonMap((prev) => ({ ...prev, [id]: '' }));
         setReceiptAmountOverrideMap((prev) => ({ ...prev, [id]: '' }));
+        const tgNote = res.bot_notified ? ' (اطلاع‌رسانی تلگرام ارسال شد)' : '';
         notify(
           decision === 'approved'
             ? receipt.type === 'contract' || receipt.type === 'milestone' || receipt.type === 'extra_edit'
-              ? 'فیش معامله تایید، موجودی قفل و قرارداد فعال شد'
-              : 'فیش تایید و کیف پول کاربر شارژ شد'
-            : 'فیش واریزی رد شد و به کاربر اطلاع داده شد',
+              ? `فیش معامله تایید، موجودی قفل و قرارداد فعال شد${tgNote}`
+              : `فیش تایید و کیف پول کاربر شارژ شد${tgNote}`
+            : `فیش واریزی رد شد و دلیل آن ثبت گردید${tgNote}`,
           decision === 'approved' ? 'success' : 'info'
         );
       }
@@ -11808,6 +12026,7 @@ function AdminPanelView({
       </div>
 
       {activeTab === 'receipts' && canManageReceipts && (() => {
+        const cleanSearch = normalizeDigits(receiptSearchQuery).trim().toLowerCase();
         const cleanLast4Query = normalizeDigits(receiptLast4Query).replace(/[^0-9]/g, '');
         const cleanAmountQuery = normalizeDigits(receiptAmountQuery).replace(/[^0-9]/g, '');
         const pendingCount = unifiedReceipts.filter((r) => r.status === 'pending').length;
@@ -11822,6 +12041,21 @@ function AdminPanelView({
             const amtDigits = String(Math.round(Number(r.amount || 0)));
             if (!amtDigits.includes(cleanAmountQuery)) return false;
           }
+          if (cleanSearch) {
+            const hay = normalizeDigits([
+              r.id,
+              r.contract_id,
+              r.related_id,
+              r.ref_code,
+              r.user_name,
+              r.phone,
+              r.source_card_last4,
+              r.source_card,
+              r.description,
+              r.receipt_text,
+            ].filter(Boolean).join(' ')).toLowerCase();
+            if (!hay.includes(cleanSearch)) return false;
+          }
           return true;
         });
 
@@ -11830,7 +12064,7 @@ function AdminPanelView({
         const destSheba = platformLimits?.deposit_sheba || '';
         const destHolder = platformLimits?.deposit_card_holder || '';
         const destNote = platformLimits?.deposit_note || '';
-        const hasFilters = receiptTypeFilter !== 'all' || Boolean(cleanLast4Query) || Boolean(cleanAmountQuery);
+        const hasFilters = receiptTypeFilter !== 'all' || Boolean(cleanLast4Query) || Boolean(cleanAmountQuery) || Boolean(cleanSearch);
 
         return (
           <div className="space-y-4">
@@ -11892,17 +12126,17 @@ function AdminPanelView({
                 <div>
                   <h3 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
                     <CheckCircle2 size={17} className="text-emerald-500" />
-                    بررسی و تطبیق یکپارچه فیش‌های واریزی (ربات و سایت)
+                    مدیریت متمرکز فیش‌های واریزی (ربات و وب‌سایت)
                   </h3>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                    فیلتر با وضعیت، نوع فیش، مبلغ یا ۴ رقم آخر کارت مبدأ؛ تایید بر اساس مبلغ و ساعت واریز انجام می‌شود.
+                    تمام بررسی‌ها، تطبیق کد پیگیری، ویرایش مبلغ قبل از تایید و رد فیش‌های ارسالی در این بخش انجام می‌شود.
                   </p>
                 </div>
                 <div className="flex items-center gap-1.5 flex-wrap">
                   {([
-                    { id: 'pending', label: `در انتظار (${pendingCount})` },
-                    { id: 'approved', label: 'تاییدشده' },
-                    { id: 'rejected', label: 'ردشده' },
+                    { id: 'pending', label: `در انتظار بررسی (${pendingCount})` },
+                    { id: 'approved', label: 'تایید شده' },
+                    { id: 'rejected', label: 'رد شده' },
                     { id: 'all', label: 'همه' },
                   ] as const).map((tab) => (
                     <button
@@ -11921,8 +12155,19 @@ function AdminPanelView({
                 </div>
               </div>
 
-              {/* Semi-automatic matching filter row */}
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 pt-1">
+              {/* Unified Search + Filters */}
+              <div className="relative">
+                <Search size={14} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                <input
+                  type="text"
+                  placeholder="جست‌وجو بر اساس شناسه فیش، شناسه معامله، کد پیگیری، نام/موبایل کاربر یا ۴ رقم آخر کارت مبدأ..."
+                  value={receiptSearchQuery}
+                  onChange={(e) => setReceiptSearchQuery(e.target.value)}
+                  className="input-refined !h-10 !pr-9 text-[12px] w-full"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
                 <select
                   value={receiptTypeFilter}
                   onChange={(e) => setReceiptTypeFilter(e.target.value as any)}
@@ -11932,7 +12177,7 @@ function AdminPanelView({
                   <option value="wallet">شارژ کیف پول</option>
                   <option value="contract">پرداخت معامله</option>
                   <option value="milestone">مرحله قرارداد</option>
-                  <option value="extra_edit">اصلاح اضافه</option>
+                  <option value="extra_edit">اصلاحیه اضافه</option>
                 </select>
                 <input
                   type="text"
@@ -11946,7 +12191,7 @@ function AdminPanelView({
                 <input
                   type="text"
                   dir="ltr"
-                  placeholder="جستجو مبلغ (تومان)..."
+                  placeholder="فیلتر مبلغ (تومان)..."
                   value={receiptAmountQuery}
                   onChange={(e) => setReceiptAmountQuery(normalizeDigits(e.target.value).replace(/[^0-9]/g, ''))}
                   className="input-refined !h-9 text-[11px] font-mono tabular-nums"
@@ -11955,6 +12200,7 @@ function AdminPanelView({
                   type="button"
                   disabled={!hasFilters}
                   onClick={() => {
+                    setReceiptSearchQuery('');
                     setReceiptTypeFilter('all');
                     setReceiptLast4Query('');
                     setReceiptAmountQuery('');
@@ -11968,7 +12214,7 @@ function AdminPanelView({
 
             {filteredReceipts.length === 0 ? (
               <div className="card-refined p-10 text-center text-xs font-bold text-slate-500">
-                فیشی با این شرایط وجود ندارد.
+                فیشی با این شرایط یافت نشد.
               </div>
             ) : (
               <div className="space-y-3">
@@ -11976,25 +12222,60 @@ function AdminPanelView({
                   const isPending = r.status === 'pending';
                   const numericAmt = Math.max(0, Math.round(Number(r.amount || 0)));
                   const isZeroAmt = numericAmt === 0;
-                  const overrideValRaw = receiptAmountOverrideMap[r.id] || '';
+                  const hasOverrideKey = Object.prototype.hasOwnProperty.call(receiptAmountOverrideMap, r.id);
+                  const overrideValRaw = hasOverrideKey
+                    ? receiptAmountOverrideMap[r.id]
+                    : isZeroAmt
+                    ? ''
+                    : String(numericAmt);
                   const overrideValNum = Math.round(Number(normalizeDigits(overrideValRaw).replace(/[^0-9]/g, '') || 0));
+                  const effectiveAmt = overrideValNum > 0 ? overrideValNum : numericAmt;
+                  const rejectReasonVal = (receiptRejectReasonMap[r.id] || '').trim();
                   const typeLabel =
                     r.type === 'contract'
                       ? 'پرداخت معامله'
                       : r.type === 'milestone'
                       ? 'مرحله قرارداد'
                       : r.type === 'extra_edit'
-                      ? 'اصلاح اضافه'
+                      ? 'اصلاحیه اضافه'
                       : 'شارژ کیف پول';
                   const sourceLabel = r.source === 'bot' ? 'ربات تلگرام' : 'وب‌سایت';
                   const last4 = String(r.source_card_last4 || '').replace(/[^0-9]/g, '').slice(-4);
+                  const imagePreviewSrc = r.admin_image_url || r.slip_image_url || '';
+
                   return (
                     <div
                       key={`${r.source_table}:${r.id}`}
-                      className={`card-refined p-4 space-y-3 ${isPending ? 'border-amber-500/35' : ''}`}
+                      className={`card-refined p-4 space-y-3 ${
+                        r.is_duplicate_ref
+                          ? 'border-rose-500/45'
+                          : r.amount_mismatch
+                          ? 'border-amber-500/45'
+                          : isPending
+                          ? 'border-amber-500/30'
+                          : ''
+                      }`}
                     >
+                      {/* Warning banners: duplicate ref_code & deal amount mismatch */}
+                      {r.is_duplicate_ref && (
+                        <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 flex items-center gap-2 text-[11px] font-black text-rose-600 dark:text-rose-300">
+                          <AlertTriangle size={15} className="shrink-0" />
+                          <span>
+                            هشدار کد پیگیری تکراری: کد <span dir="ltr" className="font-mono">{r.ref_code}</span> در {r.duplicate_ref_count} فیش دیگر نیز ثبت شده است!
+                          </span>
+                        </div>
+                      )}
+                      {r.amount_mismatch && Number(r.expected_amount) > 0 && (
+                        <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center gap-2 text-[11px] font-black text-amber-700 dark:text-amber-300">
+                          <AlertTriangle size={15} className="shrink-0" />
+                          <span>
+                            هشدار عدم تطابق مبلغ: مبلغ مورد انتظار معامله {Number(r.expected_amount).toLocaleString()} تومان است (اختلاف: {Math.abs(Number(r.amount_diff || 0)).toLocaleString()} تومان {Number(r.amount_diff || 0) < 0 ? 'کسری' : 'اضافه'}).
+                          </span>
+                        </div>
+                      )}
+
                       <div className="flex flex-wrap items-start justify-between gap-3">
-                        <div className="space-y-1">
+                        <div className="space-y-1.5 flex-1 min-w-0">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className={`text-base font-black tabular-nums ${isZeroAmt ? 'text-amber-500' : 'text-emerald-600 dark:text-emerald-400'}`}>
                               {isZeroAmt ? 'مبلغ نامشخص (نیاز به ثبت)' : `${numericAmt.toLocaleString()} تومان`}
@@ -12021,7 +12302,7 @@ function AdminPanelView({
                                 ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
                                 : 'bg-rose-500/15 text-rose-600 dark:text-rose-300'
                             }`}>
-                              {r.status === 'pending' ? 'در انتظار بررسی' : r.status === 'approved' ? 'تاییدشده' : 'ردشده'}
+                              {r.status === 'pending' ? 'در انتظار بررسی' : r.status === 'approved' ? 'تایید شده' : 'رد شده'}
                             </span>
                           </div>
                           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-bold text-slate-600 dark:text-slate-300">
@@ -12034,32 +12315,39 @@ function AdminPanelView({
                             {r.telegram_id && <span dir="ltr" className="font-mono text-sky-600 dark:text-sky-400">TG: {r.telegram_id}</span>}
                             {r.contract_id && (
                               <span className="text-blue-600 dark:text-blue-400">
-                                قرارداد: {r.contract_title ? `${r.contract_title} (${r.contract_id})` : r.contract_id}
+                                معامله: {r.contract_title ? `${r.contract_title} (${r.contract_id})` : r.contract_id}
                               </span>
                             )}
                           </div>
                           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-slate-500 dark:text-slate-400">
+                            <span>شناسه فیش: <span dir="ltr" className="font-mono">{r.id}</span></span>
                             {r.source_card && <span dir="ltr" className="font-mono">کارت مبدأ: {r.source_card}</span>}
-                            {r.ref_code && <span dir="ltr" className="font-mono">مرجع: {r.ref_code}</span>}
+                            {r.ref_code && <span dir="ltr" className="font-mono font-bold text-slate-700 dark:text-slate-200">کد پیگیری: {r.ref_code}</span>}
                             <span>ثبت: {formatDateTimeFa(r.created_at)}</span>
                             {r.decided_by_name && <span>بررسی توسط: {r.decided_by_name}</span>}
+                            {typeof r.original_amount === 'number' && r.original_amount !== numericAmt && (
+                              <span className="text-amber-600 dark:text-amber-300">مبلغ اولیه: {r.original_amount.toLocaleString()} تومان</span>
+                            )}
                           </div>
                         </div>
 
-                        {r.slip_image_url && (
+                        {imagePreviewSrc && (
                           <button
                             type="button"
-                            onClick={() => setPreviewSlipUrl(r.slip_image_url)}
-                            className="w-20 h-20 rounded-xl overflow-hidden border border-slate-200 dark:border-white/10 shrink-0 bg-slate-100 dark:bg-white/5"
-                            title="مشاهده تصویر کامل فیش"
+                            onClick={() => setPreviewSlipUrl(imagePreviewSrc)}
+                            className="group relative w-24 h-24 rounded-2xl overflow-hidden border border-slate-200 dark:border-white/15 shrink-0 bg-slate-100 dark:bg-white/5"
+                            title="مشاهده و بزرگ‌نمایی تصویر فیش"
                           >
-                            <TelegramReceiptImage src={r.slip_image_url} alt="تصویر فیش" className="w-full h-full object-cover" />
+                            <TelegramReceiptImage src={imagePreviewSrc} alt="تصویر فیش" className="w-full h-full object-cover" />
+                            <span className="absolute inset-0 bg-black/0 group-hover:bg-black/45 transition-colors flex items-center justify-center">
+                              <ZoomIn size={20} className="text-white opacity-0 group-hover:opacity-100 transition-opacity" />
+                            </span>
                           </button>
                         )}
                       </div>
 
                       {(r.receipt_text || r.description) && (
-                        <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#0e1420] text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                        <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#0e1420] text-xs text-slate-700 dark:text-slate-300 leading-relaxed whitespace-pre-wrap">
                           {r.receipt_text || r.description}
                         </div>
                       )}
@@ -12070,12 +12358,12 @@ function AdminPanelView({
                       )}
 
                       {isPending && (
-                        <div className="space-y-2 pt-1">
-                          {isZeroAmt && (
-                            <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 flex flex-col sm:flex-row sm:items-center gap-2">
-                              <span className="text-[11px] font-bold text-amber-700 dark:text-amber-300 shrink-0">
-                                مبلغ واقعی روی تصویر/متن فیش (تومان):
-                              </span>
+                        <div className="space-y-2.5 pt-1 border-t border-slate-200/70 dark:border-white/10">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2">
+                            <div className="space-y-1">
+                              <label className="text-[10px] font-bold text-slate-500 dark:text-slate-400 block">
+                                مبلغ نهایی جهت تایید (تومان — قابل ویرایش):
+                              </label>
                               <input
                                 type="text"
                                 dir="ltr"
@@ -12087,37 +12375,43 @@ function AdminPanelView({
                                     [r.id]: normalizeDigits(e.target.value).replace(/[^0-9]/g, ''),
                                   }))
                                 }
-                                className="input-refined !h-9 flex-1 text-[12px] font-mono tabular-nums"
+                                className={`input-refined !h-9 w-full text-[12px] font-mono tabular-nums ${isZeroAmt ? 'border-amber-500/50' : ''}`}
                               />
                             </div>
-                          )}
-                          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-                            <input
-                              type="text"
-                              placeholder="دلیل رد (اختیاری)..."
-                              value={receiptRejectReasonMap[r.id] || ''}
-                              onChange={(e) => setReceiptRejectReasonMap((prev) => ({ ...prev, [r.id]: e.target.value }))}
-                              className="input-refined flex-1 !h-10 text-[12px]"
-                            />
+                            <div className="space-y-1">
+                              <label className="text-[10px] font-bold text-slate-500 dark:text-slate-400 block">
+                                دلیل رد فیش (الزامی برای رد):
+                              </label>
+                              <input
+                                type="text"
+                                placeholder="مثلاً مغایرت مبلغ یا نامعتبر بودن تصویر..."
+                                value={receiptRejectReasonMap[r.id] || ''}
+                                onChange={(e) => setReceiptRejectReasonMap((prev) => ({ ...prev, [r.id]: e.target.value }))}
+                                className="input-refined !h-9 w-full text-[12px]"
+                              />
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap items-center justify-end gap-2">
                             <button
                               type="button"
-                              disabled={busyId === r.id || (isZeroAmt && overrideValNum <= 0)}
+                              disabled={busyId === r.id || effectiveAmt <= 0}
                               onClick={() =>
                                 setPendingReceiptConfirm({
                                   receipt: r,
                                   decision: 'approved',
-                                  ...(isZeroAmt ? { overrideAmount: overrideValNum } : {}),
+                                  overrideAmount: effectiveAmt,
                                 })
                               }
-                              className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black disabled:opacity-50"
+                              className="h-10 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black disabled:opacity-50"
                             >
-                              تایید فیش
+                              تایید فیش ({effectiveAmt > 0 ? `${effectiveAmt.toLocaleString()} ت` : '—'})
                             </button>
                             <button
                               type="button"
-                              disabled={busyId === r.id}
+                              disabled={busyId === r.id || !rejectReasonVal}
+                              title={!rejectReasonVal ? 'ابتدا دلیل رد فیش را وارد کنید' : undefined}
                               onClick={() => setPendingReceiptConfirm({ receipt: r, decision: 'rejected' })}
-                              className="h-10 px-4 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-600 dark:text-rose-300 border border-rose-500/30 text-xs font-black disabled:opacity-50"
+                              className="h-10 px-5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-600 dark:text-rose-300 border border-rose-500/30 text-xs font-black disabled:opacity-50"
                             >
                               رد فیش
                             </button>
@@ -12135,9 +12429,10 @@ function AdminPanelView({
               title={pendingReceiptConfirm?.decision === 'approved' ? 'تایید نهایی فیش واریزی' : 'رد فیش واریزی'}
               description={(() => {
                 const effAmt = pendingReceiptConfirm?.overrideAmount ?? Number(pendingReceiptConfirm?.receipt?.amount || 0);
+                const rsn = pendingReceiptConfirm?.receipt?.id ? (receiptRejectReasonMap[pendingReceiptConfirm.receipt.id] || '').trim() : '';
                 return pendingReceiptConfirm?.decision === 'approved'
-                  ? `آیا از تایید فیش مبلغ ${effAmt.toLocaleString()} تومان اطمینان دارید؟`
-                  : `آیا از رد فیش مبلغ ${effAmt.toLocaleString()} تومان اطمینان دارید؟`;
+                  ? `آیا از تایید فیش مبلغ ${effAmt.toLocaleString()} تومان اطمینان دارید؟ پس از تایید، موجودی اعمال و نتیجه در تلگرام اطلاع‌رسانی می‌شود.`
+                  : `آیا از رد فیش مبلغ ${effAmt.toLocaleString()} تومان به دلیل «${rsn}» اطمینان دارید؟`;
               })()}
               confirmLabel={pendingReceiptConfirm?.decision === 'approved' ? 'بله، تایید و اعمال موجودی' : 'بله، رد فیش'}
               tone={pendingReceiptConfirm?.decision === 'approved' ? 'primary' : 'danger'}
@@ -12601,20 +12896,7 @@ function AdminPanelView({
       })()}
 
       {previewSlipUrl && (
-        <div
-          onClick={() => setPreviewSlipUrl(null)}
-          className="fixed inset-0 bg-black/85 backdrop-blur-md z-[1300] flex items-center justify-center p-6"
-        >
-          <div className="relative max-w-xl w-full bg-white dark:bg-[#131924] rounded-3xl p-4 border border-white/20" onClick={(e) => e.stopPropagation()}>
-            <button
-              onClick={() => setPreviewSlipUrl(null)}
-              className="w-9 h-9 rounded-full bg-slate-100 dark:bg-white/10 flex items-center justify-center text-slate-800 dark:text-white mb-3"
-            >
-              <X size={18} />
-            </button>
-            <TelegramReceiptImage src={previewSlipUrl} alt="پیش‌نمایش مدرک" className="w-full max-h-[75vh] object-contain rounded-2xl" />
-          </div>
-        </div>
+        <ReceiptZoomModal src={previewSlipUrl} onClose={() => setPreviewSlipUrl(null)} />
       )}
 
       {activeTab === 'deals' && canManageDisputes && (
