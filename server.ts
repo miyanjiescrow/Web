@@ -1977,7 +1977,8 @@ async function bootstrap() {
   const processingReceiptIds = new Set<string>();
 
   const loadPendingReceipts = async () => {
-    const merged = new Map<string, any>(memoryPendingReceipts);
+    const dbReady = hasDbReady();
+    const merged = new Map<string, any>(dbReady ? [] : memoryPendingReceipts);
     const firestore = getDb();
     if (firestore) {
       try {
@@ -1993,6 +1994,9 @@ async function bootstrap() {
         });
       } catch (err: any) {
         console.warn('[RECEIPTS] Firestore/DB read failed:', err?.message || err);
+        if (dbReady && merged.size === 0) {
+          for (const [k, v] of memoryPendingReceipts.entries()) merged.set(k, v);
+        }
       }
     }
     return Array.from(merged.values()).sort(
@@ -2001,7 +2005,8 @@ async function bootstrap() {
   };
 
   const loadWalletRequests = async () => {
-    const merged = new Map<string, any>(memoryWalletRequests);
+    const dbReady = hasDbReady();
+    const merged = new Map<string, any>(dbReady ? [] : memoryWalletRequests);
     const firestore = getDb();
     if (firestore) {
       try {
@@ -2016,6 +2021,9 @@ async function bootstrap() {
         });
       } catch (err: any) {
         console.warn('[WALLET] Firestore read failed:', err?.message || err);
+        if (dbReady && merged.size === 0) {
+          for (const [k, v] of memoryWalletRequests.entries()) merged.set(k, v);
+        }
       }
     }
     return Array.from(merged.values()).sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
@@ -2023,9 +2031,12 @@ async function bootstrap() {
 
   const loadWalletRequestsForUser = async (uid: string) => {
     const targetId = String(uid);
+    const dbReady = hasDbReady();
     const merged = new Map<string, any>();
-    for (const [id, r] of memoryWalletRequests.entries()) {
-      if (String(r?.user_id || '') === targetId) merged.set(id, r);
+    if (!dbReady) {
+      for (const [id, r] of memoryWalletRequests.entries()) {
+        if (String(r?.user_id || '') === targetId) merged.set(id, r);
+      }
     }
     const firestore = getDb();
     if (firestore) {
@@ -2041,6 +2052,11 @@ async function bootstrap() {
         });
       } catch (err: any) {
         console.warn('[WALLET] User requests read failed:', err?.message || err);
+        if (dbReady && merged.size === 0) {
+          for (const [id, r] of memoryWalletRequests.entries()) {
+            if (String(r?.user_id || '') === targetId) merged.set(id, r);
+          }
+        }
       }
     }
     return Array.from(merged.values()).sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
@@ -8117,10 +8133,13 @@ async function bootstrap() {
   };
 
   const getAllDealsMerged = async () => {
+    const dbReady = hasDbReady();
     const merged = new Map<string, any>();
-    for (const d of memoryDeals.values()) {
-      const cid = String(d?.contract_id || d?.id || '');
-      if (cid) merged.set(cid, d);
+    if (!dbReady) {
+      for (const d of memoryDeals.values()) {
+        const cid = String(d?.contract_id || d?.id || '');
+        if (cid) merged.set(cid, d);
+      }
     }
     const firestore = getDb();
     if (firestore) {
@@ -8142,6 +8161,12 @@ async function bootstrap() {
         });
       } catch (err: any) {
         console.warn('[DEALS] Firestore read failed:', err?.message || err);
+        if (dbReady && merged.size === 0) {
+          for (const d of memoryDeals.values()) {
+            const cid = String(d?.contract_id || d?.id || '');
+            if (cid) merged.set(cid, d);
+          }
+        }
       }
     }
     return Array.from(merged.values());
@@ -13446,7 +13471,18 @@ async function bootstrap() {
           ? { [targetUid]: { wallet_balance: balances.wallet_balance, escrow_locked_balance: balances.escrow_locked_balance } }
           : undefined;
         wsBroadcastUser(targetUid, 'deal:updated', { contract: updatedDeal, ...(bBal ? { balances: bBal } : {}) });
-        if (updatedDeal.seller_id && !isPendingPartyId(updatedDeal.seller_id)) {
+        if (
+          updatedDeal.buyer_id &&
+          !isPendingPartyId(updatedDeal.buyer_id) &&
+          String(updatedDeal.buyer_id) !== targetUid
+        ) {
+          wsBroadcastUser(String(updatedDeal.buyer_id), 'deal:updated', { contract: updatedDeal });
+        }
+        if (
+          updatedDeal.seller_id &&
+          !isPendingPartyId(updatedDeal.seller_id) &&
+          String(updatedDeal.seller_id) !== targetUid
+        ) {
           wsBroadcastUser(String(updatedDeal.seller_id), 'deal:updated', { contract: updatedDeal });
         }
         wsBroadcastRoom(`contract:${dealIdRef}`, 'deal:updated', { contract: updatedDeal });

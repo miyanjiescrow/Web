@@ -1731,7 +1731,20 @@ export default function App() {
       notify('طرف مقابل در حال حاضر آنلاین نیست', 'error');
     });
 
+    let lastForegroundSyncAt = Date.now();
+    const triggerForegroundSync = () => {
+      if (document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (now - lastForegroundSyncAt < 15000) return;
+      lastForegroundSyncAt = now;
+      void fetchInitialData(uid);
+    };
+    document.addEventListener('visibilitychange', triggerForegroundSync);
+    window.addEventListener('focus', triggerForegroundSync);
+
     return () => {
+      document.removeEventListener('visibilitychange', triggerForegroundSync);
+      window.removeEventListener('focus', triggerForegroundSync);
       offDeal();
       offChatMessage();
       offChannelPost();
