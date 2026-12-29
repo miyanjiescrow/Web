@@ -4190,8 +4190,8 @@ export function TelegramMessagesHub({
         {/* Top Messenger Header + Search */}
         <div className="p-3.5 border-b border-slate-200/80 dark:border-white/[0.14] messenger-divider-b space-y-2.5 bg-white dark:bg-[#1c1f27]">
           <div className="flex items-center justify-between gap-2 min-h-[42px]">
-            {/* Top-Right (RTL): Menu + Mianji Logo */}
-            <div className="flex items-center gap-2 shrink-0 min-w-0">
+            {/* Top-Right (RTL): Menu Button + Chat Space Typography */}
+            <div className="flex items-center gap-2.5 min-w-0">
               {onOpenMenu && (
                 <button
                   type="button"
@@ -4206,19 +4206,18 @@ export function TelegramMessagesHub({
               <button
                 type="button"
                 onClick={() => setView('dashboard')}
-                aria-label="میانجی"
+                aria-label="پیک میانجی"
                 title="بازگشت به خانه"
-                className="cursor-pointer shrink-0 flex items-center bg-transparent border-0 p-0 shadow-none active:scale-95 transition-transform"
+                className="flex items-center gap-2 min-w-0 bg-transparent border-0 p-0 shadow-none cursor-pointer active:scale-[0.98] transition-transform"
               >
-                <img
-                  src="/assets/aistudio/________________47d33e49.webp"
-                  alt="لوگو میانجی"
-                  className="h-10 sm:h-11 w-auto object-contain brightness-0 opacity-90 dark:brightness-100 dark:opacity-100 select-none"
-                />
+                <MessageCircle size={19} className="text-[#3390EC] shrink-0" />
+                <span className="text-base sm:text-lg font-black text-slate-900 dark:text-white tracking-tight whitespace-nowrap truncate">
+                  پیک میانجی
+                </span>
               </button>
             </div>
 
-            {/* Top-Left (RTL): Messenger Name + Optional Channel Create */}
+            {/* Top-Left (RTL): Optional Channel Create */}
             <div className="flex items-center gap-2 shrink-0">
               {folder === 'channels' && (
                 <button
@@ -4229,10 +4228,6 @@ export function TelegramMessagesHub({
                   <Plus size={14} /> ساخت کانال
                 </button>
               )}
-              <h2 className="text-sm sm:text-base font-black text-slate-900 dark:text-white tracking-tight flex items-center gap-1.5 whitespace-nowrap">
-                <MessageCircle size={16} className="text-[#3390EC] shrink-0" />
-                <span>میانجی چت</span>
-              </h2>
             </div>
           </div>
 
@@ -4483,7 +4478,7 @@ export function TelegramMessagesHub({
               <div className="w-16 h-16 rounded-2xl bg-slate-50 dark:bg-[#232733] border border-slate-200 dark:border-white/[0.18] flex items-center justify-center text-blue-600 dark:text-white mb-4">
                 <MessageCircle size={30} />
               </div>
-              <h3 className="text-base font-black text-slate-900 dark:text-white">میانجی چت</h3>
+              <h3 className="text-base font-black text-slate-900 dark:text-white">پیک میانجی</h3>
               <p className="text-xs text-slate-500 dark:text-slate-300 mt-2 leading-relaxed">
                 یکی از گفتگوها یا کانال‌ها را انتخاب کنید یا با دکمه مداد در پایین، چت یا کانال جدید بسازید.
               </p>

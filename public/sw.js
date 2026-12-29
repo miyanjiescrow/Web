@@ -23,13 +23,22 @@ self.addEventListener('push', (event) => {
   const fcmNotification = payload.notification || {};
   const data = payload.data || {};
   const title = payload.title || fcmNotification.title || 'اعلان جدید میانجی';
-  const body = payload.body || fcmNotification.body || data.body || 'یک به‌روزرسانی جدید ثبت شد.';
+  const body =
+    payload.body ||
+    payload.message ||
+    fcmNotification.body ||
+    data.body ||
+    data.message ||
+    'یک به‌روزرسانی جدید ثبت شد.';
   const url = payload.url || data.url || '/';
   const tag = payload.tag || data.tag || `mianji-${Date.now()}`;
 
   const options = {
     body,
     tag,
+    icon: '/pwa-192x192.png',
+    badge: '/pwa-192x192.png',
+    vibrate: [120, 60, 120],
     renotify: false,
     dir: 'rtl',
     lang: 'fa',
@@ -69,4 +78,11 @@ self.addEventListener('notificationclick', (event) => {
       return undefined;
     })
   );
+});
+
+self.addEventListener('fetch', (event) => {
+  const url = new URL(event.request.url);
+  if (url.pathname.startsWith('/api/')) {
+    return;
+  }
 });

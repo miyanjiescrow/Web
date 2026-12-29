@@ -356,6 +356,8 @@ export const showLocalBrowserNotification = async ({
       await reg.showNotification(title, {
         body,
         tag: notifTag,
+        icon: '/pwa-192x192.png',
+        badge: '/pwa-192x192.png',
         dir: 'rtl',
         lang: 'fa',
         data: navData,
@@ -368,6 +370,8 @@ export const showLocalBrowserNotification = async ({
     const n = new Notification(title, {
       body,
       tag: notifTag,
+      icon: '/pwa-192x192.png',
+      badge: '/pwa-192x192.png',
       dir: 'rtl',
       lang: 'fa',
     });

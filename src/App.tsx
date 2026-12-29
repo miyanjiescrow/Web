@@ -1651,6 +1651,37 @@ export default function App() {
       if (String(payload?.userId) !== uid || !payload?.notification) return;
       const note = payload.notification;
       setNotifications((prev) => (prev.some((n) => n.id === note.id) ? prev : [note, ...prev]));
+      const noteTitle = String(note.title || 'اعلان جدید');
+      const noteBody = String(note.message || note.body || note.text || '');
+      const noteType: ToastState['type'] =
+        /رد|لغو|خطا/.test(noteTitle) ? 'error' : /تایید|تکمیل|قفل/.test(noteTitle) ? 'success' : 'info';
+      if (noteBody) {
+        notify(`${noteTitle}: ${noteBody}`, noteType);
+      } else {
+        notify(noteTitle, noteType);
+      }
+      if (
+        pushPermissionRef.current === 'granted' &&
+        (document.hidden || notifPrefsRef.current.foreground_alerts)
+      ) {
+        void showLocalBrowserNotification({
+          title: noteTitle,
+          body: noteBody || 'یک به‌روزرسانی جدید ثبت شد.',
+          tag: `mianji-note-${note.id}`,
+          url: note.url || '/',
+          data: {
+            kind: note.kind || 'system',
+            url: note.url || '/',
+            contract_id: note.contract_id || undefined,
+          },
+          onClick: () =>
+            navigateFromPushPayload({
+              kind: note.kind || 'system',
+              url: note.url || '/',
+              contract_id: note.contract_id || undefined,
+            }),
+        });
+      }
     });
 
     const offCallInvite = realtimeClient.on('call:invite', (payload: any) => {
@@ -2484,7 +2515,18 @@ export default function App() {
                 />
               )}
               {isAuthenticated && view === 'notifications' && (
-                <NotificationsView notifications={notifications} setNotifications={setNotifications} setView={setView} />
+                <NotificationsView
+                  notifications={notifications}
+                  setNotifications={setNotifications}
+                  setView={setView}
+                  onOpenNotification={(note) =>
+                    navigateFromPushPayload({
+                      kind: note.kind || 'system',
+                      url: note.url || '/',
+                      contract_id: note.contract_id || undefined,
+                    })
+                  }
+                />
               )}
               {isAuthenticated && view === 'admin' && (
                 <AdminPanelView
@@ -10774,11 +10816,13 @@ function PlatformModal({
 function NotificationsView({
   notifications,
   setNotifications,
-  setView
+  setView,
+  onOpenNotification,
 }: {
   notifications: any[];
   setNotifications: React.Dispatch<React.SetStateAction<any[]>>;
   setView: (v: View) => void;
+  onOpenNotification?: (note: any) => void;
 }) {
   const markAsRead = async (id: string) => {
     const next = notifications.map((n) => (n.id === id ? { ...n, is_read: true } : n));
@@ -10834,8 +10878,11 @@ function NotificationsView({
           notifications.map((n: any) => (
             <div
               key={n.id}
-              onClick={() => !n.is_read && markAsRead(n.id)}
-              className={`card-refined p-5 flex items-start gap-4 cursor-pointer transition-all ${!n.is_read ? 'ring-1 ring-[#3390EC]/45 dark:ring-[#3390EC]/50' : ''}`}
+              onClick={() => {
+                if (!n.is_read) void markAsRead(n.id);
+                if (n.url || n.contract_id) onOpenNotification?.(n);
+              }}
+              className={`card-refined p-5 flex items-start gap-4 cursor-pointer transition-all hover:bg-slate-50/70 dark:hover:bg-[#23252c] ${!n.is_read ? 'ring-1 ring-[#3390EC]/45 dark:ring-[#3390EC]/50' : ''}`}
             >
               <div
                 className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
@@ -10849,7 +10896,7 @@ function NotificationsView({
                   <h4 className="text-sm font-black text-slate-900 dark:text-white">{n.title || 'اعلان جدید'}</h4>
                   {!n.is_read && <span className="text-[10px] font-black text-blue-600 dark:text-white">جدید</span>}
                 </div>
-                <p className="text-xs text-slate-500 dark:text-slate-300 leading-relaxed">{n.message || n.text || ''}</p>
+                <p className="text-xs text-slate-500 dark:text-slate-300 leading-relaxed">{n.message || n.body || n.text || ''}</p>
               </div>
             </div>
           ))
@@ -11630,7 +11677,7 @@ function AdminPanelView({
         receipt.source_table === 'wallet_requests'
           ? `/api/admin/wallet-requests/${encodeURIComponent(id)}/decide`
           : `/api/admin/pending-receipts/${encodeURIComponent(id)}/decide`;
-      const res = await apiFetch<{ success: boolean; receipt?: any; request?: any; deal?: Contract; bot_notified?: boolean }>(endpoint, {
+      const res = await apiFetch<{ success: boolean; receipt?: any; request?: any; deal?: Contract; bot_notified?: boolean; notification_queued?: boolean }>(endpoint, {
         method: 'POST',
         body: JSON.stringify(bodyPayload),
       });
@@ -11645,7 +11692,11 @@ function AdminPanelView({
         }
         setReceiptRejectReasonMap((prev) => ({ ...prev, [id]: '' }));
         setReceiptAmountOverrideMap((prev) => ({ ...prev, [id]: '' }));
-        const tgNote = res.bot_notified ? ' (اطلاع‌رسانی تلگرام ارسال شد)' : '';
+        const tgNote = res.bot_notified
+          ? ' (اطلاع‌رسانی تلگرام ارسال شد)'
+          : res.notification_queued
+            ? ' (در حال ارسال اعلان اپلیکیشن و تلگرام)'
+            : '';
         notify(
           decision === 'approved'
             ? receipt.type === 'contract' || receipt.type === 'milestone' || receipt.type === 'extra_edit'

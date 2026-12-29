@@ -1848,6 +1848,52 @@ async function bootstrap() {
     });
   };
 
+  const escapeTelegramHtml = (value: unknown): string =>
+    String(value ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+
+  const stripTelegramHtml = (html: string): string =>
+    String(html || '')
+      .replace(/<[^>]+>/g, '')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&amp;/g, '&');
+
+  const collectTelegramChatIds = (...sources: any[]): string[] => {
+    const out = new Set<string>();
+    for (const src of sources) {
+      if (src == null) continue;
+      const candidates =
+        typeof src === 'object'
+          ? [
+              src.telegram_id,
+              src.telegramId,
+              src.tg_id,
+              src.chat_id,
+              src.chatId,
+              src.data?.telegram_id,
+              src.data?.tg_id,
+              src.data?.chat_id,
+              src.id,
+            ]
+          : [src];
+      for (const c of candidates) {
+        const s = String(c ?? '').trim();
+        if (/^-?\d{4,20}$/.test(s)) {
+          out.add(s);
+          continue;
+        }
+        const m = s.match(/^u_(-?\d{4,20})$/);
+        if (m) out.add(m[1]);
+      }
+    }
+    return Array.from(out);
+  };
+
   const notifyBotReceiptDecision = async (params: {
     receiptId: string;
     decision: 'approved' | 'rejected';
@@ -1859,6 +1905,9 @@ async function bootstrap() {
     const botBase = resolveBotApiBaseUrl();
     const secret = String(process.env.BOT_SYNC_SECRET || '').trim();
     if (!botBase || !secret) {
+      console.warn(
+        `[receipt-notify] skipping bot webhook for ${params.receiptId}: missing ${!botBase ? 'BOT_API_URL' : ''}${!botBase && !secret ? ' & ' : ''}${!secret ? 'BOT_SYNC_SECRET' : ''}`
+      );
       return { ok: false, error: 'BOT_API_URL یا BOT_SYNC_SECRET تنظیم نشده است.' };
     }
     const endpoint = `${botBase}/api/bot/receipts/${encodeURIComponent(params.receiptId)}/notify`;
@@ -1896,16 +1945,47 @@ async function bootstrap() {
   const sendDirectTelegramReceiptNotice = async (telegramIdRaw: unknown, htmlText: string): Promise<boolean> => {
     const tgId = String(telegramIdRaw || '').trim();
     const token = resolveBotToken();
-    if (!token || !/^-?\d{4,20}$/.test(tgId)) return false;
+    if (!token) {
+      console.warn('[receipt-notify] direct Telegram fallback skipped: BOT_TOKEN/TELEGRAM_BOT_TOKEN not set');
+      return false;
+    }
+    if (!/^-?\d{4,20}$/.test(tgId)) {
+      console.warn('[receipt-notify] direct Telegram fallback skipped: invalid chat_id');
+      return false;
+    }
     try {
-      const r = await telegramBotRequest(token, 'sendMessage', {
-        chat_id: tgId,
-        text: htmlText,
-        parse_mode: 'HTML',
-        disable_web_page_preview: true,
-      }, 6000);
-      return Boolean(r.ok);
-    } catch {
+      const r = await telegramBotRequest(
+        token,
+        'sendMessage',
+        {
+          chat_id: tgId,
+          text: htmlText,
+          parse_mode: 'HTML',
+          disable_web_page_preview: true,
+        },
+        6000
+      );
+      if (r.ok) return true;
+      const errDesc = String((r as any)?.error || (r as any)?.description || '');
+      if (/parse entities|can't parse/i.test(errDesc)) {
+        const plainRetry = await telegramBotRequest(
+          token,
+          'sendMessage',
+          {
+            chat_id: tgId,
+            text: stripTelegramHtml(htmlText),
+            disable_web_page_preview: true,
+          },
+          6000
+        );
+        if (plainRetry.ok) return true;
+        console.warn(`[receipt-notify] direct Telegram plain retry failed for ${tgId}:`, (plainRetry as any)?.error || 'unknown');
+        return false;
+      }
+      console.warn(`[receipt-notify] direct Telegram sendMessage failed for ${tgId}:`, errDesc || 'unknown');
+      return false;
+    } catch (err: any) {
+      console.warn(`[receipt-notify] direct Telegram exception for ${tgId}:`, err?.message || err);
       return false;
     }
   };
@@ -6579,24 +6659,47 @@ async function bootstrap() {
   };
 
   const notifyTelegramUser = async (userOrId: any, text: string) => {
-    const botToken = (process.env.BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || '').trim();
+    const botToken = resolveBotToken();
     if (!botToken || !text) return;
     try {
       const targetUser =
         typeof userOrId === 'object' && userOrId !== null ? userOrId : await getUserById(String(userOrId));
       const chatId = resolveTgChatId(targetUser || { id: String(userOrId) });
       if (!chatId) return;
-      await telegramBotRequest(
+      const r = await telegramBotRequest(
         botToken,
         'sendMessage',
         {
           chat_id: chatId,
           text,
           parse_mode: 'HTML',
+          disable_web_page_preview: true,
         },
-        4000
+        5000
       );
-    } catch {}
+      if (!r.ok) {
+        const errDesc = String((r as any)?.error || (r as any)?.description || '');
+        if (/parse entities|can't parse/i.test(errDesc)) {
+          const retry = await telegramBotRequest(
+            botToken,
+            'sendMessage',
+            {
+              chat_id: chatId,
+              text: stripTelegramHtml(text),
+              disable_web_page_preview: true,
+            },
+            5000
+          );
+          if (!retry.ok) {
+            console.warn(`[tg-notify] plain retry failed for ${chatId}:`, (retry as any)?.error || 'unknown');
+          }
+        } else {
+          console.warn(`[tg-notify] sendMessage failed for ${chatId}:`, errDesc || 'unknown');
+        }
+      }
+    } catch (err: any) {
+      console.warn('[tg-notify] exception:', err?.message || err);
+    }
   };
 
   // --- Browser Web Push (VAPID) + Firebase Cloud Messaging (FCM) Engine ---
@@ -6885,6 +6988,7 @@ async function bootstrap() {
       user_id: uid,
       title: String(title || '').slice(0, 200),
       message: String(message || '').slice(0, 1000),
+      body: String(message || '').slice(0, 1000),
       kind,
       url,
       is_read: false,
@@ -6900,12 +7004,15 @@ async function bootstrap() {
           user_id: uid,
           title: record.title,
           message: record.message,
+          body: record.message,
           kind,
           url,
           is_read: false,
           createdAt: FieldValue.serverTimestamp(),
         });
-      } catch {}
+      } catch (err: any) {
+        console.warn('[notifications] persist failed:', err?.message || err);
+      }
     }
 
     wsBroadcastUser(uid, 'notification:new', { userId: uid, notification: record });
@@ -7207,9 +7314,12 @@ async function bootstrap() {
             d.createdAt ||
             d.created_at ||
             new Date().toISOString();
+          const normalizedMsg = String(d.message || d.body || d.text || '');
           merged.set(doc.id, {
             id: doc.id,
             ...d,
+            message: normalizedMsg,
+            body: normalizedMsg,
             createdAt: resolvedCreatedAt,
           });
         });
@@ -12111,36 +12221,7 @@ async function bootstrap() {
         decision === 'approved'
           ? `درخواست ${slip.type === 'deposit' ? 'افزایش موجودی' : 'برداشت'} به مبلغ ${amt.toLocaleString()} تومان تایید و در کیف پول اعمال شد.`
           : `درخواست ${slip.type === 'deposit' ? 'افزایش موجودی' : 'برداشت'} به مبلغ ${amt.toLocaleString()} تومان توسط بخش مالی رد شد${rejectReason ? ` (دلیل: ${rejectReason})` : ''}.`;
-      const tgHtml = `💳 <b>${msgTitle}</b>\n\n${msgBody}`;
-
-      const ownerTgId = slip.telegram_id || targetUser?.telegram_id || undefined;
-      let botNotified = false;
-      if (slip.type === 'deposit') {
-        const notifyRes = await notifyBotReceiptDecision({
-          receiptId: reqId,
-          decision,
-          amount: amt,
-          rejectReason: decision === 'rejected' ? rejectReason : '',
-          contractId: undefined,
-          telegramId: ownerTgId,
-        });
-        botNotified = notifyRes.ok;
-      }
-
-      void pushUserNotification(
-        targetUid,
-        msgTitle,
-        msgBody,
-        botNotified ? undefined : tgHtml,
-        {
-          kind: 'wallet',
-          url: '/?view=wallet',
-          tag: `mianji-wallet-${reqId}`,
-        }
-      );
-      if (!botNotified && slip.telegram_id && String(targetUser?.telegram_id || '') !== String(slip.telegram_id)) {
-        void sendDirectTelegramReceiptNotice(slip.telegram_id, tgHtml);
-      }
+      const tgHtml = `💳 <b>${escapeTelegramHtml(msgTitle)}</b>\n\n${escapeTelegramHtml(msgBody)}`;
 
       const balances = { wallet_balance: nextWallet, escrow_locked_balance: curLocked };
       wsBroadcastUser(targetUid, 'wallet:updated', { userId: targetUid, request: updatedSlip, balances });
@@ -12160,10 +12241,48 @@ async function bootstrap() {
         `wallet_request_${decision}`,
         auditSummary,
         reqId,
-        { decision, amount: amt, original_amount: baseAmt, type: slip.type, reject_reason: rejectReason || '', decided_at: decidedAt, bot_notified: botNotified }
+        { decision, amount: amt, original_amount: baseAmt, type: slip.type, reject_reason: rejectReason || '', decided_at: decidedAt }
       );
 
-      res.json({ success: true, request: updatedSlip, balances, bot_notified: botNotified });
+      // Respond immediately after atomic DB commit; dispatch bot webhook, Telegram & app push in background
+      res.json({ success: true, request: updatedSlip, balances, notification_queued: true });
+
+      void (async () => {
+        try {
+          const chatIds = collectTelegramChatIds(slip, targetUser, targetUid);
+          const ownerTgId = chatIds[0];
+          let botNotified = false;
+          if (slip.type === 'deposit') {
+            const notifyRes = await notifyBotReceiptDecision({
+              receiptId: reqId,
+              decision,
+              amount: amt,
+              rejectReason: decision === 'rejected' ? rejectReason : '',
+              contractId: undefined,
+              telegramId: ownerTgId,
+            });
+            botNotified = notifyRes.ok;
+          }
+
+          await pushUserNotification(
+            targetUid,
+            msgTitle,
+            msgBody,
+            undefined,
+            {
+              kind: 'wallet',
+              url: '/?view=wallet',
+              tag: `mianji-wallet-${reqId}`,
+            }
+          );
+
+          if (!botNotified && chatIds.length > 0) {
+            await Promise.allSettled(chatIds.map((cid) => sendDirectTelegramReceiptNotice(cid, tgHtml)));
+          }
+        } catch (bgErr: any) {
+          console.warn('[wallet-requests/decide] async notify failed:', bgErr?.message || bgErr);
+        }
+      })();
     } catch (err: any) {
       console.warn('[wallet-requests/decide] failed:', err?.message || err);
       res.status(500).json({
@@ -13371,38 +13490,51 @@ async function bootstrap() {
           }
           throw rpcErr;
         }
+      }
 
+      // Secondary transaction & linked wallet_request updates run in parallel after atomic RPC
+      const secondaryWrites: Promise<any>[] = [];
+      if (decision === 'approved') {
+        const lockDelta = rType === 'contract' || rType === 'milestone' || rType === 'extra_edit' ? amt : 0;
+        const txTitle =
+          rType === 'wallet'
+            ? `تایید فیش واریز شارژ کیف پول${receipt.transfer_time ? ` (ساعت ${receipt.transfer_time})` : ''}`
+            : `تایید فیش کارت‌به‌کارت معامله ${dealIdRef}${receipt.transfer_time ? ` (ساعت ${receipt.transfer_time})` : ''}`;
         if (!txRecordedByRpc) {
-          await recordTransaction(firestore, {
-            user_id: targetUid,
-            contract_id: dealIdRef || receiptId,
-            amount: amt,
-            type: 'deposit',
-            status: 'completed',
-            description: txTitle,
-          });
+          secondaryWrites.push(
+            recordTransaction(firestore, {
+              user_id: targetUid,
+              contract_id: dealIdRef || receiptId,
+              amount: amt,
+              type: 'deposit',
+              status: 'completed',
+              description: txTitle,
+            })
+          );
         }
-
         if (lockDelta > 0) {
-          await recordTransaction(firestore, {
-            user_id: targetUid,
-            contract_id: dealIdRef || receiptId,
-            amount: amt,
-            type: 'escrow_lock',
-            status: 'completed',
-            description: `قفل امن وجه از فیش کارت‌به‌کارت ${dealIdRef || receiptId}`,
-          });
+          secondaryWrites.push(
+            recordTransaction(firestore, {
+              user_id: targetUid,
+              contract_id: dealIdRef || receiptId,
+              amount: amt,
+              type: 'escrow_lock',
+              status: 'completed',
+              description: `قفل امن وجه از فیش کارت‌به‌کارت ${dealIdRef || receiptId}`,
+            })
+          );
         }
       }
 
       if (!supabaseState.ready || !supabaseState.client) {
-        await strictFirestoreWrite(`pending_receipts/${receiptId}#decide`, (db) =>
-          db.collection('pending_receipts').doc(receiptId).set(updatedReceipt, { merge: true })
+        secondaryWrites.push(
+          strictFirestoreWrite(`pending_receipts/${receiptId}#decide`, (db) =>
+            db.collection('pending_receipts').doc(receiptId).set(updatedReceipt, { merge: true })
+          )
         );
       }
       memoryPendingReceipts.set(receiptId, updatedReceipt);
 
-      // Sync linked wallet_request if one exists
       const linkedWalletId = String(receipt.wallet_request_id || '');
       if (linkedWalletId || (rType === 'wallet' && memoryWalletRequests.has(receiptId))) {
         const wId = linkedWalletId || receiptId;
@@ -13418,9 +13550,12 @@ async function bootstrap() {
           ...(decision === 'rejected' && rejectReason ? { reject_reason: rejectReason } : {}),
         };
         if (firestore) {
-          await firestore.collection('wallet_requests').doc(wId).set(wPatch, { merge: true }).catch(() => {});
+          secondaryWrites.push(firestore.collection('wallet_requests').doc(wId).set(wPatch, { merge: true }).catch(() => {}));
         }
         if (wPrev) memoryWalletRequests.set(wId, wPatch);
+      }
+      if (secondaryWrites.length > 0) {
+        await Promise.all(secondaryWrites);
       }
 
       // Transition linked deal if this is a contract / milestone / extra_edit receipt
@@ -13505,33 +13640,7 @@ async function bootstrap() {
             ? `فیش واریزی شما به مبلغ ${amt.toLocaleString()} تومان تایید و به کیف پول اضافه شد.`
             : `فیش پرداخت معامله ${dealIdRef} به مبلغ ${amt.toLocaleString()} تومان تایید و در حساب امانت قفل شد.`
           : `فیش واریزی شما به مبلغ ${amt.toLocaleString()} تومان رد شد${rejectReason ? ` (دلیل: ${rejectReason})` : ''}.`;
-      const tgHtml = `🧾 <b>${msgTitle}</b>\n\n${msgBody}`;
-
-      const targetUser = await getUserById(targetUid).catch(() => null);
-      const ownerTelegramId = receipt.telegram_id || targetUser?.telegram_id || undefined;
-      const botNotifyResult = await notifyBotReceiptDecision({
-        receiptId,
-        decision,
-        amount: amt,
-        rejectReason: decision === 'rejected' ? rejectReason : '',
-        contractId: dealIdRef || undefined,
-        telegramId: ownerTelegramId,
-      });
-
-      void pushUserNotification(
-        targetUid,
-        msgTitle,
-        msgBody,
-        botNotifyResult.ok ? undefined : tgHtml,
-        {
-          kind: rType === 'wallet' ? 'wallet' : 'deal',
-          url: rType === 'wallet' ? '/?view=wallet' : dealIdRef ? `/?view=detail&contract_id=${dealIdRef}` : '/?view=wallet',
-          tag: `mianji-receipt-${receiptId}`,
-        }
-      );
-      if (!botNotifyResult.ok && receipt.telegram_id && String(targetUser?.telegram_id || '') !== String(receipt.telegram_id)) {
-        void sendDirectTelegramReceiptNotice(receipt.telegram_id, tgHtml);
-      }
+      const tgHtml = `🧾 <b>${escapeTelegramHtml(msgTitle)}</b>\n\n${escapeTelegramHtml(msgBody)}`;
 
       if (updatedDeal) {
         const bBal = balances
@@ -13559,6 +13668,7 @@ async function bootstrap() {
         wsBroadcastUser(targetUid, 'wallet:updated', { userId: targetUid, balances });
       }
       void wsBroadcastAdmins('receipt:updated', { receipt: updatedReceipt, userId: targetUid, balances });
+
       const adminDetail = `${decision === 'approved' ? 'تایید' : 'رد'} فیش ${receiptId} (${rType}) مبلغ ${amt.toLocaleString()} تومان${amt !== baseAmt ? ` (مبلغ قبلی: ${baseAmt.toLocaleString()})` : ''}${dealIdRef ? ` | معامله: ${dealIdRef}` : ''}${rejectReason ? ` | دلیل: ${rejectReason}` : ''}`;
       void recordAuditLog(
         authResult.actor,
@@ -13579,17 +13689,87 @@ async function bootstrap() {
           contract_id: dealIdRef || null,
           reject_reason: rejectReason || '',
           decided_at: nowIso,
-          bot_notified: botNotifyResult.ok,
         }
       );
 
+      // Return immediately after atomic DB commit; bot webhook, Telegram & app push run asynchronously
       res.json({
         success: true,
         receipt: updatedReceipt,
-        bot_notified: botNotifyResult.ok,
+        notification_queued: true,
         ...(balances ? { balances } : {}),
         ...(updatedDeal ? { deal: updatedDeal } : {}),
       });
+
+      const dealSellerId =
+        decision === 'approved' &&
+        updatedDeal?.seller_id &&
+        !isPendingPartyId(updatedDeal.seller_id) &&
+        String(updatedDeal.seller_id) !== targetUid
+          ? String(updatedDeal.seller_id)
+          : null;
+
+      void (async () => {
+        try {
+          const [targetUser, sellerUser] = await Promise.all([
+            getUserById(targetUid).catch(() => null),
+            dealSellerId ? getUserById(dealSellerId).catch(() => null) : Promise.resolve(null),
+          ]);
+          const buyerChatIds = collectTelegramChatIds(receipt, targetUser, targetUid);
+          const ownerTelegramId = buyerChatIds[0];
+
+          const botNotifyResult = await notifyBotReceiptDecision({
+            receiptId,
+            decision,
+            amount: amt,
+            rejectReason: decision === 'rejected' ? rejectReason : '',
+            contractId: dealIdRef || undefined,
+            telegramId: ownerTelegramId,
+          });
+
+          const noteUrl =
+            rType === 'wallet'
+              ? '/?view=wallet'
+              : dealIdRef
+                ? `/?view=detail&contract_id=${dealIdRef}`
+                : '/?view=wallet';
+
+          const notifyTasks: Promise<any>[] = [
+            pushUserNotification(targetUid, msgTitle, msgBody, undefined, {
+              kind: rType === 'wallet' ? 'wallet' : 'deal',
+              url: noteUrl,
+              tag: `mianji-receipt-${receiptId}`,
+              contract_id: dealIdRef || undefined,
+            }),
+          ];
+
+          if (dealSellerId) {
+            const sellerTitle = 'وجه معامله در حساب امانت قفل شد';
+            const sellerBody = `پرداخت معامله ${dealIdRef} به مبلغ ${amt.toLocaleString()} تومان تایید و در حساب امانت قفل شد. می‌توانید انجام کار را آغاز کنید.`;
+            notifyTasks.push(
+              pushUserNotification(dealSellerId, sellerTitle, sellerBody, undefined, {
+                kind: 'deal',
+                url: noteUrl,
+                tag: `mianji-receipt-seller-${receiptId}`,
+                contract_id: dealIdRef || undefined,
+              })
+            );
+            if (!botNotifyResult.ok) {
+              const sellerChatIds = collectTelegramChatIds(sellerUser, dealSellerId);
+              const sellerTgHtml = `🔒 <b>${escapeTelegramHtml(sellerTitle)}</b>\n\n${escapeTelegramHtml(sellerBody)}`;
+              sellerChatIds.forEach((cid) => notifyTasks.push(sendDirectTelegramReceiptNotice(cid, sellerTgHtml)));
+            }
+          }
+
+          if (!botNotifyResult.ok && buyerChatIds.length > 0) {
+            buyerChatIds.forEach((cid) => notifyTasks.push(sendDirectTelegramReceiptNotice(cid, tgHtml)));
+          }
+
+          await Promise.allSettled(notifyTasks);
+        } catch (bgErr: any) {
+          console.warn('[receipts/decide] async notify failed:', bgErr?.message || bgErr);
+        }
+      })();
     } catch (err: any) {
       console.warn('[receipts/decide] failed:', err?.message || err);
       const isBadId = /22p02|invalid input syntax for type bigint/i.test(String(err?.message || ''));
