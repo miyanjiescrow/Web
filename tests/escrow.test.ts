@@ -974,4 +974,110 @@ test('SupabaseDocRef preserves role=support inside JSONB data even when users_ro
   assert.equal(restored?.permissions?.manage_finance, false);
 });
 
+test('adjustWalletAtomicRpc and SupabaseDocRef.writeRaw recover from legacy bigint id/contract_id [42804] mismatches', async () => {
+  const { adjustWalletAtomicRpc, SupabaseFirestoreAdapter } = await import('../src/lib/supabaseDb.ts');
 
+  const rpcCalls: any[] = [];
+  const insertedTx: any[] = [];
+  const mockSupabase: any = {
+    async rpc(fnName: string, args: any) {
+      assert.equal(fnName, 'miyanji_adjust_wallet_atomic');
+      rpcCalls.push({ ...args });
+      if (args.p_tx_id) {
+        return {
+          data: null,
+          error: {
+            code: '42804',
+            message: 'column "id" is of type bigint but expression is of type text',
+          },
+        };
+      }
+      return {
+        data: {
+          ok: true,
+          user_id: args.p_user_id,
+          wallet_balance: 155555,
+          escrow_locked_balance: 0,
+          free_balance: 155555,
+        },
+        error: null,
+      };
+    },
+    from(table: string) {
+      assert.equal(table, 'transactions');
+      return {
+        async upsert(payload: any) {
+          if (payload.id !== undefined && !/^\d+$/.test(String(payload.id))) {
+            return {
+              error: {
+                code: '42804',
+                message: 'column "id" is of type bigint but expression is of type text',
+              },
+            };
+          }
+          if (payload.contract_id !== null && payload.contract_id !== undefined && !/^\d+$/.test(String(payload.contract_id))) {
+            return {
+              error: {
+                code: '42804',
+                message: 'column "contract_id" is of type bigint but expression is of type text',
+              },
+            };
+          }
+          insertedTx.push({ ...payload });
+          return { error: null };
+        },
+        async insert(payload: any) {
+          if (payload.id !== undefined && !/^\d+$/.test(String(payload.id))) {
+            return {
+              error: {
+                code: '42804',
+                message: 'column "id" is of type bigint but expression is of type text',
+              },
+            };
+          }
+          if (payload.contract_id !== null && payload.contract_id !== undefined && !/^\d+$/.test(String(payload.contract_id))) {
+            return {
+              error: {
+                code: '42804',
+                message: 'column "contract_id" is of type bigint but expression is of type text',
+              },
+            };
+          }
+          insertedTx.push({ ...payload });
+          return { error: null };
+        },
+      };
+    },
+  };
+
+  // 1) Atomic RPC retries without p_tx_id so balance update succeeds atomically and flags tx_recorded=false
+  const rpcRes = await adjustWalletAtomicRpc(mockSupabase, '1802649782', 55555, 0, false, {
+    txId: 'rcpt_dep_42',
+    txType: 'deposit',
+    title: 'تایید فیش',
+    contractId: 'EDU-1223-8187',
+  });
+  assert.equal(rpcRes.ok, true);
+  assert.equal(rpcRes.wallet_balance, 155555);
+  assert.equal(rpcRes.tx_recorded, false);
+  assert.equal(rpcCalls.length, 2);
+  assert.equal(rpcCalls[0].p_tx_id, 'rcpt_dep_42');
+  assert.equal(rpcCalls[1].p_tx_id, null);
+
+  // 2) Fallback transaction write drops non-numeric id & contract_id, switches to insert, and preserves both inside data
+  const adapter = new SupabaseFirestoreAdapter(mockSupabase);
+  await adapter.collection('transactions').doc('tx_1735_abcd').set({
+    id: 'tx_1735_abcd',
+    user_id: '1802649782',
+    type: 'deposit',
+    amount: 55555,
+    status: 'completed',
+    contract_id: 'EDU-1223-8187',
+    description: 'تایید فیش',
+  });
+  assert.equal(insertedTx.length, 1);
+  assert.equal(insertedTx[0].id, undefined);
+  assert.equal(insertedTx[0].contract_id, null);
+  assert.equal(insertedTx[0].data.external_id, 'tx_1735_abcd');
+  assert.equal(insertedTx[0].data.contract_id_text, 'EDU-1223-8187');
+});

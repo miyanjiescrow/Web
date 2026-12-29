@@ -1625,29 +1625,32 @@ begin
       else abs(coalesce(p_locked_delta, 0))
     end;
 
-    insert into public.transactions (
-      id,
-      user_id,
-      type,
-      amount,
-      title,
-      description,
-      status,
-      contract_id,
-      data,
-      created_at,
-      updated_at
-    ) values (
-      v_clean_tx_id,
-      v_resolved_user_id,
-      v_clean_tx_type,
-      v_tx_amount,
-      coalesce(p_title, ''),
-      coalesce(p_title, ''),
-      'completed',
-      v_clean_contract_id,
-      jsonb_build_object(
-        'id', v_clean_tx_id,
+    -- Support BOTH unified text schemas and legacy bot-created bigint schemas on public.transactions
+    -- Dynamic parameterized SQL avoids PostgreSQL plan-time 42804 errors on unused branches.
+    declare
+      v_tx_id_is_int boolean := false;
+      v_tx_uid_is_int boolean := false;
+      v_tx_cid_is_int boolean := false;
+      v_tx_data jsonb;
+    begin
+      select exists (
+        select 1 from information_schema.columns
+        where table_schema = 'public' and table_name = 'transactions' and column_name = 'id'
+          and data_type in ('bigint', 'integer', 'smallint')
+      ) into v_tx_id_is_int;
+      select exists (
+        select 1 from information_schema.columns
+        where table_schema = 'public' and table_name = 'transactions' and column_name = 'user_id'
+          and data_type in ('bigint', 'integer', 'smallint')
+      ) into v_tx_uid_is_int;
+      select exists (
+        select 1 from information_schema.columns
+        where table_schema = 'public' and table_name = 'transactions' and column_name = 'contract_id'
+          and data_type in ('bigint', 'integer', 'smallint')
+      ) into v_tx_cid_is_int;
+
+      v_tx_data := jsonb_build_object(
+        'external_tx_id', v_clean_tx_id,
         'user_id', v_resolved_user_id,
         'type', v_clean_tx_type,
         'amount', v_tx_amount,
@@ -1658,11 +1661,29 @@ begin
         'wallet_delta', coalesce(p_wallet_delta, 0),
         'locked_delta', coalesce(p_locked_delta, 0),
         'created_at', now()
-      ),
-      now(),
-      now()
-    )
-    on conflict (id) do nothing;
+      );
+
+      if v_tx_id_is_int then
+        if not exists (
+          select 1 from public.transactions
+          where data->>'external_tx_id' = v_clean_tx_id
+        ) then
+          execute format(
+            'insert into public.transactions (user_id, type, amount, title, description, status, contract_id, data, created_at, updated_at) values (%s, $2, $3, $4, $4, ''completed'', %s, $6, now(), now())',
+            case when v_tx_uid_is_int then 'case when $1 ~ ''^-?\d+$'' then $1::bigint else null end' else '$1' end,
+            case when v_tx_cid_is_int then 'case when coalesce($5, '''') ~ ''^-?\d+$'' then $5::bigint else null end' else '$5' end
+          )
+          using v_resolved_user_id, v_clean_tx_type, v_tx_amount, coalesce(p_title, ''), v_clean_contract_id, v_tx_data;
+        end if;
+      else
+        execute format(
+          'insert into public.transactions (id, user_id, type, amount, title, description, status, contract_id, data, created_at, updated_at) values ($1, %s, $3, $4, $5, $5, ''completed'', %s, $7, now(), now()) on conflict (id) do nothing',
+          case when v_tx_uid_is_int then 'case when $2 ~ ''^-?\d+$'' then $2::bigint else null end' else '$2' end,
+          case when v_tx_cid_is_int then 'case when coalesce($6, '''') ~ ''^-?\d+$'' then $6::bigint else null end' else '$6' end
+        )
+        using v_clean_tx_id, v_resolved_user_id, v_clean_tx_type, v_tx_amount, coalesce(p_title, ''), v_clean_contract_id, (v_tx_data || jsonb_build_object('id', v_clean_tx_id));
+      end if;
+    end;
   end if;
 
   return jsonb_build_object(

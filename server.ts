@@ -1379,6 +1379,33 @@ async function bootstrap() {
     } catch {}
   };
 
+  const sanitizeDbErrorForClient = (err: any, fallback: string): string => {
+    const raw = String(err?.message || err || '').trim();
+    const lower = raw.toLowerCase();
+    if (!raw) return fallback;
+    if (
+      lower.includes('is of type bigint') ||
+      lower.includes('invalid input syntax for type bigint') ||
+      lower.includes('42804') ||
+      lower.includes('22p02')
+    ) {
+      return 'ناسازگاری موقت نوع شناسه در پایگاه داده (bigint/text) رخ داد. لطفاً ساختار دیتابیس (schema.sql) را همگام‌سازی کنید.';
+    }
+    if (lower.includes('23505') || lower.includes('duplicate key')) {
+      return 'این رکورد یا تراکنش قبلاً ثبت شده است.';
+    }
+    if (lower.includes('42p01') || lower.includes('does not exist')) {
+      return 'یکی از جدول‌ها یا توابع مورد نیاز در پایگاه داده یافت نشد.';
+    }
+    if (lower.includes('permission denied') || lower.includes('row-level security')) {
+      return 'خطای دسترسی سرور به پایگاه داده. لطفاً تنظیمات کلید سرویس را بررسی کنید.';
+    }
+    if (lower.includes('supabase ') || lower.includes('postgres') || lower.includes('relation "') || lower.includes('column "')) {
+      return fallback;
+    }
+    return raw;
+  };
+
   const recordAdminLog = async (
     actor: any,
     action: string,
@@ -1396,6 +1423,9 @@ async function bootstrap() {
         detail: String(detail || '').slice(0, 1000),
         ...(targetId ? { target_id: String(targetId).slice(0, 128) } : {}),
         data: {
+          external_id: id,
+          admin_id_text: String(actor?.id || 'system'),
+          ...(targetId ? { target_id_text: String(targetId).slice(0, 128) } : {}),
           admin_name: String(actor?.full_name || 'مدیر'),
           admin_role: String(actor?.role || 'admin'),
           ...(extraData || {}),
@@ -1404,21 +1434,52 @@ async function bootstrap() {
         updated_at: nowIso,
       };
       if (supabaseState.ready && supabaseState.client) {
-        await supabaseState.client
-          .from('admin_logs')
-          .insert({
-            id: row.id,
-            admin_id: row.admin_id,
-            action: row.action,
-            detail: row.detail,
-            target_id: row.target_id || null,
-            data: row.data,
-            created_at: nowIso,
-            updated_at: nowIso,
-          })
-          .then(({ error }) => {
-            if (error) console.warn('[admin_logs] insert failed:', error.message);
-          });
+        const sb = supabaseState.client;
+        const payload: Record<string, any> = {
+          id: row.id,
+          admin_id: row.admin_id,
+          action: row.action,
+          detail: row.detail,
+          target_id: row.target_id || null,
+          data: row.data,
+          created_at: nowIso,
+          updated_at: nowIso,
+        };
+        for (let attempt = 0; attempt < 8; attempt++) {
+          const { error } = await sb.from('admin_logs').insert(payload);
+          if (!error) break;
+          const msg = String(error.message || '');
+          const code = String((error as any).code || '');
+          const missingCol =
+            msg.match(/Could not find the ['"]([^'"]+)['"] column/i)?.[1] ||
+            msg.match(/column ['"]([^'"]+)['"] of relation ['"][^'"]+['"] does not exist/i)?.[1];
+          if (missingCol && missingCol in payload) {
+            delete payload[missingCol];
+            continue;
+          }
+          if (code === '42804' || code === '22P02' || /is of type bigint|invalid input syntax for type bigint/i.test(msg)) {
+            const badCol = msg.match(/column\s+["']?([a-zA-Z0-9_]+)["']?\s+is\s+of\s+type\s+bigint/i)?.[1];
+            if ((!badCol || badCol === 'id') && 'id' in payload && !/^\d+$/.test(String(payload.id))) {
+              delete payload.id;
+              continue;
+            }
+            if (badCol === 'target_id' && 'target_id' in payload) {
+              payload.target_id = null;
+              continue;
+            }
+            if (badCol === 'admin_id' && 'admin_id' in payload) {
+              const numericAdmin = String(actor?.telegram_id || '').replace(/[^0-9]/g, '');
+              if (numericAdmin) {
+                payload.admin_id = numericAdmin;
+              } else {
+                delete payload.admin_id;
+              }
+              continue;
+            }
+          }
+          console.warn('[admin_logs] insert failed:', msg);
+          break;
+        }
       } else {
         const firestore = getDb();
         if (firestore) {
@@ -7459,7 +7520,7 @@ async function bootstrap() {
       title?: string;
       contractId?: string | null;
     }
-  ): Promise<{ wallet_balance: number; escrow_locked_balance: number; free_balance: number }> => {
+  ): Promise<{ wallet_balance: number; escrow_locked_balance: number; free_balance: number; tx_recorded?: boolean }> => {
     const wDelta = Math.round(Number(walletDelta || 0));
     const lDelta = Math.round(Number(lockedDelta || 0));
     if (supabaseState.ready && supabaseState.client) {
@@ -7469,7 +7530,8 @@ async function bootstrap() {
         if (errCode.includes('INSUFFICIENT_FREE_BALANCE') || errCode.includes('LOCKED_EXCEEDS_WALLET')) {
           throw new Error('موجودی آزاد کاربر کافی نیست');
         }
-        throw new Error(res.error || 'خطا در به‌روزرسانی اتمیک کیف پول');
+        console.warn('[wallet-rpc] miyanji_adjust_wallet_atomic failed:', errCode);
+        throw new Error(sanitizeDbErrorForClient(res.error, 'خطا در به‌روزرسانی اتمیک کیف پول'));
       }
       const resolvedId = res.user_id || uid;
       const nextWallet = Math.max(0, Number(res.wallet_balance ?? 0));
@@ -7486,6 +7548,7 @@ async function bootstrap() {
         wallet_balance: nextWallet,
         escrow_locked_balance: nextLocked,
         free_balance: nextFree,
+        tx_recorded: res.tx_recorded !== false,
       };
     }
     const cur = (await getUserById(uid)) || memoryUsers.get(uid) || { id: uid, wallet_balance: 0, escrow_locked_balance: 0 };
@@ -11908,7 +11971,7 @@ async function bootstrap() {
                 contractId: reqId,
               });
               nextWallet = adj.wallet_balance;
-              txRecordedByRpc = true;
+              txRecordedByRpc = adj.tx_recorded !== false;
             } else {
               const available = Math.max(0, curWallet - curLocked);
               if (amt > available) {
@@ -11921,7 +11984,7 @@ async function bootstrap() {
                 contractId: reqId,
               });
               nextWallet = adj.wallet_balance;
-              txRecordedByRpc = true;
+              txRecordedByRpc = adj.tx_recorded !== false;
             }
           } catch (rpcErr: any) {
             // Revert claim back to pending if balance mutation fails
@@ -12102,7 +12165,11 @@ async function bootstrap() {
 
       res.json({ success: true, request: updatedSlip, balances, bot_notified: botNotified });
     } catch (err: any) {
-      res.status(500).json({ success: false, error: err?.message || 'خطا در بررسی درخواست مالی' });
+      console.warn('[wallet-requests/decide] failed:', err?.message || err);
+      res.status(500).json({
+        success: false,
+        error: sanitizeDbErrorForClient(err, 'خطا در بررسی درخواست مالی'),
+      });
     } finally {
       processingWalletReqIds.delete(reqId);
     }
@@ -13231,7 +13298,7 @@ async function bootstrap() {
       const dealIdRef = String(receipt.contract_id || (rType === 'contract' || rType === 'milestone' || rType === 'extra_edit' ? receipt.related_id || '' : '')).trim();
       const nowIso = new Date().toISOString();
 
-      let balances: { wallet_balance: number; escrow_locked_balance: number; free_balance?: number } | undefined;
+      let balances: { wallet_balance: number; escrow_locked_balance: number; free_balance?: number; tx_recorded?: boolean } | undefined;
       let updatedDeal: any = undefined;
       let txRecordedByRpc = false;
 
@@ -13288,7 +13355,7 @@ async function bootstrap() {
             contractId: dealIdRef || receiptId,
           });
           if (supabaseState.ready && supabaseState.client) {
-            txRecordedByRpc = true;
+            txRecordedByRpc = balances.tx_recorded !== false;
           }
         } catch (rpcErr) {
           if (supabaseState.ready && supabaseState.client) {
@@ -13524,7 +13591,14 @@ async function bootstrap() {
         ...(updatedDeal ? { deal: updatedDeal } : {}),
       });
     } catch (err: any) {
-      res.status(500).json({ success: false, error: err?.message || 'خطا در بررسی فیش واریزی' });
+      console.warn('[receipts/decide] failed:', err?.message || err);
+      const isBadId = /22p02|invalid input syntax for type bigint/i.test(String(err?.message || ''));
+      res.status(isBadId ? 400 : 500).json({
+        success: false,
+        error: isBadId
+          ? 'شناسه فیش با ساختار دیتابیس مطابقت ندارد.'
+          : sanitizeDbErrorForClient(err, 'خطا در بررسی فیش واریزی'),
+      });
     } finally {
       processingReceiptIds.delete(receiptId);
     }

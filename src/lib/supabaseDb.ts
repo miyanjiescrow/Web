@@ -1155,6 +1155,34 @@ export function docDataToTypedRow(target: TableTarget, docId: string, docData: R
   };
 }
 
+function isBigintTypeMismatchError(err: any): { matched: boolean; column: string | null } {
+  const code = String(err?.code || '');
+  const msg = String(err?.message || '');
+  const details = String(err?.details || '');
+  const combined = `${msg} ${details}`;
+  const colMatch =
+    combined.match(/column\s+["']?([a-zA-Z0-9_]+)["']?\s+is\s+of\s+type\s+(?:bigint|integer|smallint|int\d?)/i) ||
+    combined.match(/invalid input syntax for type (?:bigint|integer|smallint)/i);
+  const matched =
+    code === '42804' ||
+    code === '22P02' ||
+    Boolean(colMatch) ||
+    /is of type (?:bigint|integer|smallint).*expression is of type text/i.test(combined) ||
+    /invalid input syntax for type (?:bigint|integer|smallint)/i.test(combined);
+  const colName = colMatch && colMatch[1] ? String(colMatch[1]).toLowerCase() : null;
+  return { matched, column: colName };
+}
+
+const AUTO_NUMERIC_ID_TABLES = new Set([
+  'transactions',
+  'admin_logs',
+  'security_audit_logs',
+  'commission_logs',
+  'notifications',
+  'contract_messages',
+  'direct_messages',
+]);
+
 export async function adjustWalletAtomicRpc(
   client: SupabaseClient,
   userId: string,
@@ -1173,6 +1201,7 @@ export async function adjustWalletAtomicRpc(
   wallet_balance?: number;
   escrow_locked_balance?: number;
   free_balance?: number;
+  tx_recorded?: boolean;
   error?: string;
 }> {
   const rpcArgs: Record<string, any> = {
@@ -1181,13 +1210,38 @@ export async function adjustWalletAtomicRpc(
     p_locked_delta: Math.round(Number(lockedDelta || 0)),
     p_require_free_check: Boolean(requireFreeCheck),
   };
+  let requestedTx = false;
   if (txMeta?.txId) {
+    requestedTx = true;
     rpcArgs.p_tx_id = String(txMeta.txId);
     rpcArgs.p_tx_type = String(txMeta.txType || 'general');
     rpcArgs.p_title = String(txMeta.title || '');
     rpcArgs.p_contract_id = txMeta.contractId ? String(txMeta.contractId) : null;
   }
-  const { data, error } = await client.rpc('miyanji_adjust_wallet_atomic', rpcArgs);
+
+  let { data, error } = await client.rpc('miyanji_adjust_wallet_atomic', rpcArgs);
+  let txRecorded = requestedTx;
+
+  // Legacy bot-created Supabase schemas may have transactions.id / transactions.contract_id as bigint.
+  // Retry the atomic RPC WITHOUT p_tx_id so wallet/escrow balances still update strictly atomically FOR UPDATE,
+  // and signal the caller (tx_recorded: false) to record the transaction safely with auto-generated id.
+  if (error && requestedTx && isBigintTypeMismatchError(error).matched) {
+    const retryArgs: Record<string, any> = {
+      p_user_id: String(userId),
+      p_wallet_delta: Math.round(Number(walletDelta || 0)),
+      p_locked_delta: Math.round(Number(lockedDelta || 0)),
+      p_require_free_check: Boolean(requireFreeCheck),
+      p_tx_id: null,
+      p_tx_type: String(txMeta?.txType || 'general'),
+      p_title: String(txMeta?.title || ''),
+      p_contract_id: null,
+    };
+    const retryRes = await client.rpc('miyanji_adjust_wallet_atomic', retryArgs);
+    data = retryRes.data;
+    error = retryRes.error;
+    txRecorded = false;
+  }
+
   if (error) {
     return { ok: false, error: error.message };
   }
@@ -1198,6 +1252,7 @@ export async function adjustWalletAtomicRpc(
     wallet_balance: result.wallet_balance !== undefined ? Number(result.wallet_balance) : undefined,
     escrow_locked_balance: result.escrow_locked_balance !== undefined ? Number(result.escrow_locked_balance) : undefined,
     free_balance: result.free_balance !== undefined ? Number(result.free_balance) : undefined,
+    tx_recorded: Boolean(result.ok) ? txRecorded : false,
     error: result.error ? String(result.error) : undefined,
   };
 }
@@ -1302,8 +1357,12 @@ export class SupabaseDocRef {
           : null;
       let kycTryIdx = 0;
 
+      let useInsertWithoutId = false;
       for (let attempt = 0; attempt < 45; attempt++) {
-        const { error } = await this.client.from(target.table).upsert(candidateRow, { onConflict: 'id' });
+        const res = useInsertWithoutId
+          ? await this.client.from(target.table).insert(candidateRow)
+          : await this.client.from(target.table).upsert(candidateRow, { onConflict: 'id' });
+        const error = res.error;
         if (!error) return;
         const msg = String(error.message || '');
         const errCodeStr = String((error as any).code || '');
@@ -1318,6 +1377,40 @@ export class SupabaseDocRef {
         ) {
           delete candidateRow[missingCol];
           continue;
+        }
+        // Handle legacy bot-created bigint columns (e.g. transactions.id / admin_logs.id / contract_id bigint)
+        const bigintCheck = isBigintTypeMismatchError(error);
+        if (bigintCheck.matched) {
+          const badCol = bigintCheck.column;
+          if (
+            (!badCol || badCol === 'id') &&
+            AUTO_NUMERIC_ID_TABLES.has(target.table) &&
+            candidateRow.id !== undefined &&
+            !/^\d+$/.test(String(candidateRow.id))
+          ) {
+            const origId = String(candidateRow.id);
+            if (candidateRow.data && typeof candidateRow.data === 'object') {
+              candidateRow.data = { ...candidateRow.data, external_id: origId };
+            }
+            delete candidateRow.id;
+            useInsertWithoutId = true;
+            continue;
+          }
+          if (
+            badCol &&
+            badCol !== 'id' &&
+            badCol !== 'user_id' &&
+            Object.prototype.hasOwnProperty.call(candidateRow, badCol) &&
+            candidateRow[badCol] !== null &&
+            candidateRow[badCol] !== undefined &&
+            !/^-?\d+$/.test(String(candidateRow[badCol]))
+          ) {
+            if (candidateRow.data && typeof candidateRow.data === 'object') {
+              candidateRow.data = { ...candidateRow.data, [`${badCol}_text`]: String(candidateRow[badCol]) };
+            }
+            candidateRow[badCol] = null;
+            continue;
+          }
         }
         // Tolerate legacy enum/check constraints (e.g. Java bot uppercase USER/ADMIN/OWNER)
         if ((errCodeStr === '23514' || msg.includes('users_role_check')) && msg.includes('users_role_check') && roleFallbacks && roleTryIdx < roleFallbacks.length) {
