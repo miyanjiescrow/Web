@@ -1081,3 +1081,94 @@ test('adjustWalletAtomicRpc and SupabaseDocRef.writeRaw recover from legacy bigi
   assert.equal(insertedTx[0].data.external_id, 'tx_1735_abcd');
   assert.equal(insertedTx[0].data.contract_id_text, 'EDU-1223-8187');
 });
+
+test('adjustWalletAtomicRpc resolves stripped u_ user IDs and falls back safely via CAS when RPC is missing', async () => {
+  const { adjustWalletAtomicRpc } = await import('../src/lib/supabaseDb.ts');
+
+  const seenUserIds: string[] = [];
+  const mockSupabaseForPrefix: any = {
+    rpc: async (_fn: string, args: any) => {
+      seenUserIds.push(args.p_user_id);
+      if (args.p_user_id === '1802649782') {
+        return {
+          data: { ok: true, user_id: '1802649782', wallet_balance: 250000, escrow_locked_balance: 0, free_balance: 250000 },
+          error: null,
+        };
+      }
+      return { data: { ok: false, error: 'USER_NOT_FOUND' }, error: null };
+    },
+  };
+  const prefixRes = await adjustWalletAtomicRpc(mockSupabaseForPrefix, 'u_1802649782', 50000, 0, false);
+  assert.equal(prefixRes.ok, true);
+  assert.equal(prefixRes.wallet_balance, 250000);
+  assert.deepEqual(seenUserIds, ['u_1802649782', '1802649782']);
+
+  const storedUsers: Record<string, any> = {
+    '1802649782': {
+      id: '1802649782',
+      telegram_id: '1802649782',
+      wallet_balance: 100000,
+      escrow_locked_balance: 20000,
+      data: { wallet_balance: 100000, escrow_locked_balance: 20000 },
+    },
+  };
+  const mockSupabaseNoRpc: any = {
+    rpc: async () => ({
+      data: null,
+      error: { code: 'PGRST202', message: 'Could not find the function public.miyanji_adjust_wallet_atomic' },
+    }),
+    from: (table: string) => {
+      assert.equal(table, 'users');
+      const eqFilters: Record<string, any> = {};
+      let pendingPatch: any = null;
+      const chain: any = {
+        select: () => chain,
+        update: (p: any) => {
+          pendingPatch = p;
+          return chain;
+        },
+        eq: (k: string, v: any) => {
+          eqFilters[k] = v;
+          return chain;
+        },
+        is: () => chain,
+        maybeSingle: async () => {
+          const row = Object.values(storedUsers).find((u) =>
+            Object.entries(eqFilters).every(([k, v]) => String(u[k]) === String(v))
+          );
+          return { data: row ? { ...row } : null, error: null };
+        },
+        then: (resolve: any) => {
+          if (pendingPatch) {
+            const row = storedUsers[eqFilters.id];
+            if (
+              row &&
+              Number(row.wallet_balance) === Number(eqFilters.wallet_balance) &&
+              Number(row.escrow_locked_balance) === Number(eqFilters.escrow_locked_balance)
+            ) {
+              Object.assign(row, pendingPatch);
+              return Promise.resolve({ data: [{ id: row.id }], error: null }).then(resolve);
+            }
+            return Promise.resolve({ data: [], error: null }).then(resolve);
+          }
+          return Promise.resolve({ data: [], error: null }).then(resolve);
+        },
+      };
+      return chain;
+    },
+  };
+
+  const casRes = await adjustWalletAtomicRpc(mockSupabaseNoRpc, 'u_1802649782', 75000, 75000, false, {
+    txId: 'rcpt_dep_99',
+    txType: 'deposit',
+    title: 'شارژ معامله',
+  });
+  assert.equal(casRes.ok, true);
+  assert.equal(casRes.wallet_balance, 175000);
+  assert.equal(casRes.escrow_locked_balance, 95000);
+  assert.equal(casRes.free_balance, 80000);
+  assert.equal(casRes.tx_recorded, false);
+  assert.equal(storedUsers['1802649782'].wallet_balance, 175000);
+  assert.equal(storedUsers['1802649782'].escrow_locked_balance, 95000);
+});
+

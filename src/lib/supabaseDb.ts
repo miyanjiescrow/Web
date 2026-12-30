@@ -1194,7 +1194,8 @@ export async function adjustWalletAtomicRpc(
     txType?: string;
     title?: string;
     contractId?: string | null;
-  }
+  },
+  fallbackUserIds?: string[]
 ): Promise<{
   ok: boolean;
   user_id?: string;
@@ -1204,57 +1205,211 @@ export async function adjustWalletAtomicRpc(
   tx_recorded?: boolean;
   error?: string;
 }> {
-  const rpcArgs: Record<string, any> = {
-    p_user_id: String(userId),
-    p_wallet_delta: Math.round(Number(walletDelta || 0)),
-    p_locked_delta: Math.round(Number(lockedDelta || 0)),
-    p_require_free_check: Boolean(requireFreeCheck),
+  const wDelta = Math.round(Number(walletDelta || 0));
+  const lDelta = Math.round(Number(lockedDelta || 0));
+  const rawUid = String(userId || '').trim();
+  const candidates = Array.from(
+    new Set(
+      [
+        rawUid,
+        rawUid.replace(/^u_/, ''),
+        ...(Array.isArray(fallbackUserIds) ? fallbackUserIds : []),
+      ]
+        .map((v) => String(v || '').trim())
+        .filter(Boolean)
+    )
+  );
+
+  const isSignatureOrSchemaError = (err: any): boolean => {
+    const msg = String(err?.message || err || '').toLowerCase();
+    const code = String(err?.code || '').toUpperCase();
+    return (
+      code === 'PGRST202' ||
+      code === '42883' ||
+      code === '42703' ||
+      code === 'PGRST204' ||
+      code === '42804' ||
+      code === '22P02' ||
+      code === '42P01' ||
+      msg.includes('could not find the function') ||
+      msg.includes('does not exist') ||
+      msg.includes('is of type bigint') ||
+      msg.includes('invalid input syntax for type bigint') ||
+      msg.includes('null value in column') ||
+      isBigintTypeMismatchError(err).matched
+    );
   };
-  let requestedTx = false;
-  if (txMeta?.txId) {
-    requestedTx = true;
-    rpcArgs.p_tx_id = String(txMeta.txId);
-    rpcArgs.p_tx_type = String(txMeta.txType || 'general');
-    rpcArgs.p_title = String(txMeta.title || '');
-    rpcArgs.p_contract_id = txMeta.contractId ? String(txMeta.contractId) : null;
-  }
 
-  let { data, error } = await client.rpc('miyanji_adjust_wallet_atomic', rpcArgs);
-  let txRecorded = requestedTx;
+  let lastError: any = null;
+  let shouldTryCasFallback = false;
 
-  // Legacy bot-created Supabase schemas may have transactions.id / transactions.contract_id as bigint.
-  // Retry the atomic RPC WITHOUT p_tx_id so wallet/escrow balances still update strictly atomically FOR UPDATE,
-  // and signal the caller (tx_recorded: false) to record the transaction safely with auto-generated id.
-  if (error && requestedTx && isBigintTypeMismatchError(error).matched) {
-    const retryArgs: Record<string, any> = {
-      p_user_id: String(userId),
-      p_wallet_delta: Math.round(Number(walletDelta || 0)),
-      p_locked_delta: Math.round(Number(lockedDelta || 0)),
+  for (const candUid of candidates) {
+    const rpcArgs: Record<string, any> = {
+      p_user_id: candUid,
+      p_wallet_delta: wDelta,
+      p_locked_delta: lDelta,
       p_require_free_check: Boolean(requireFreeCheck),
-      p_tx_id: null,
-      p_tx_type: String(txMeta?.txType || 'general'),
-      p_title: String(txMeta?.title || ''),
-      p_contract_id: null,
     };
-    const retryRes = await client.rpc('miyanji_adjust_wallet_atomic', retryArgs);
-    data = retryRes.data;
-    error = retryRes.error;
-    txRecorded = false;
+    let requestedTx = false;
+    if (txMeta?.txId) {
+      requestedTx = true;
+      rpcArgs.p_tx_id = String(txMeta.txId);
+      rpcArgs.p_tx_type = String(txMeta.txType || 'general');
+      rpcArgs.p_title = String(txMeta.title || '');
+      rpcArgs.p_contract_id = txMeta.contractId ? String(txMeta.contractId) : null;
+    }
+
+    let { data, error } = await client.rpc('miyanji_adjust_wallet_atomic', rpcArgs);
+    let txRecorded = requestedTx;
+
+    // Retry without p_tx_id/p_contract_id if transactions table uses legacy bigint or missing columns
+    if (error && requestedTx && isSignatureOrSchemaError(error)) {
+      const retryNoTxArgs: Record<string, any> = {
+        p_user_id: candUid,
+        p_wallet_delta: wDelta,
+        p_locked_delta: lDelta,
+        p_require_free_check: Boolean(requireFreeCheck),
+        p_tx_id: null,
+        p_tx_type: String(txMeta?.txType || 'general'),
+        p_title: String(txMeta?.title || ''),
+        p_contract_id: null,
+      };
+      const retryRes = await client.rpc('miyanji_adjust_wallet_atomic', retryNoTxArgs);
+      data = retryRes.data;
+      error = retryRes.error;
+      txRecorded = false;
+    }
+
+    // Retry legacy 4-arg RPC signature if 8-arg signature isn't installed on DB
+    if (error && isSignatureOrSchemaError(error)) {
+      const legacy4Res = await client.rpc('miyanji_adjust_wallet_atomic', {
+        p_user_id: candUid,
+        p_wallet_delta: wDelta,
+        p_locked_delta: lDelta,
+        p_require_free_check: Boolean(requireFreeCheck),
+      });
+      data = legacy4Res.data;
+      error = legacy4Res.error;
+      txRecorded = false;
+    }
+
+    if (error) {
+      lastError = error;
+      if (isSignatureOrSchemaError(error)) {
+        shouldTryCasFallback = true;
+        break;
+      }
+      return { ok: false, error: error.message };
+    }
+
+    const result = typeof data === 'object' && data !== null ? data : { ok: false, error: 'INVALID_RPC_RESULT' };
+    if (result.ok) {
+      return {
+        ok: true,
+        user_id: result.user_id ? String(result.user_id) : candUid,
+        wallet_balance: result.wallet_balance !== undefined ? Number(result.wallet_balance) : undefined,
+        escrow_locked_balance: result.escrow_locked_balance !== undefined ? Number(result.escrow_locked_balance) : undefined,
+        free_balance: result.free_balance !== undefined ? Number(result.free_balance) : undefined,
+        tx_recorded: txRecorded,
+      };
+    }
+    const errStr = String(result.error || '');
+    if (errStr === 'USER_NOT_FOUND') {
+      lastError = { message: 'USER_NOT_FOUND' };
+      continue;
+    }
+    return {
+      ok: false,
+      user_id: result.user_id ? String(result.user_id) : undefined,
+      wallet_balance: result.wallet_balance !== undefined ? Number(result.wallet_balance) : undefined,
+      escrow_locked_balance: result.escrow_locked_balance !== undefined ? Number(result.escrow_locked_balance) : undefined,
+      free_balance: result.free_balance !== undefined ? Number(result.free_balance) : undefined,
+      tx_recorded: false,
+      error: errStr || 'RPC_FAILED',
+    };
   }
 
-  if (error) {
-    return { ok: false, error: error.message };
+  // Safe Compare-And-Swap (CAS) optimistic-locking fallback on public.users if RPC function is missing
+  // or incompatible with a legacy bot-created schema. Always preserves balance invariants strictly.
+  if (shouldTryCasFallback) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      let userRow: any = null;
+      for (const candUid of candidates) {
+        const { data: byId } = await client.from('users').select('*').eq('id', candUid).maybeSingle();
+        if (byId) {
+          userRow = byId;
+          break;
+        }
+        if (/^-?\d+$/.test(candUid)) {
+          const { data: byTg } = await client.from('users').select('*').eq('telegram_id', candUid).maybeSingle();
+          if (byTg) {
+            userRow = byTg;
+            break;
+          }
+        }
+      }
+      if (!userRow) {
+        return { ok: false, error: lastError?.message || 'USER_NOT_FOUND' };
+      }
+      const curWalletRaw = userRow.wallet_balance;
+      const curLockedRaw = userRow.escrow_locked_balance;
+      const curWallet = Math.max(0, Number(curWalletRaw ?? userRow.data?.wallet_balance ?? 0));
+      const curLocked = Math.max(0, Number(curLockedRaw ?? userRow.data?.escrow_locked_balance ?? 0));
+      const curFree = Math.max(0, curWallet - curLocked);
+      if (requireFreeCheck && lDelta > 0 && wDelta === 0 && curFree < lDelta) {
+        return { ok: false, error: 'INSUFFICIENT_FREE_BALANCE', wallet_balance: curWallet, escrow_locked_balance: curLocked, free_balance: curFree };
+      }
+      const nextWallet = curWallet + wDelta;
+      const nextLocked = Math.max(0, curLocked + lDelta);
+      if (nextWallet < 0) {
+        return { ok: false, error: 'NEGATIVE_WALLET_BALANCE' };
+      }
+      if (nextLocked > nextWallet) {
+        return { ok: false, error: 'LOCKED_EXCEEDS_WALLET' };
+      }
+
+      const patch: Record<string, any> = { wallet_balance: nextWallet };
+      if ('escrow_locked_balance' in userRow) patch.escrow_locked_balance = nextLocked;
+      if ('data' in userRow && userRow.data && typeof userRow.data === 'object') {
+        patch.data = {
+          ...userRow.data,
+          wallet_balance: nextWallet,
+          escrow_locked_balance: nextLocked,
+          updated_at: new Date().toISOString(),
+        };
+      }
+      if ('updated_at' in userRow) patch.updated_at = new Date().toISOString();
+
+      let updQuery = client.from('users').update(patch).eq('id', userRow.id);
+      if (curWalletRaw !== undefined && curWalletRaw !== null) {
+        updQuery = updQuery.eq('wallet_balance', curWalletRaw);
+      } else {
+        updQuery = updQuery.is('wallet_balance', null);
+      }
+      if ('escrow_locked_balance' in userRow && curLockedRaw !== undefined && curLockedRaw !== null) {
+        updQuery = updQuery.eq('escrow_locked_balance', curLockedRaw);
+      }
+
+      const { data: updatedRows, error: updErr } = await updQuery.select('id');
+      if (updErr) {
+        return { ok: false, error: updErr.message };
+      }
+      if (Array.isArray(updatedRows) && updatedRows.length > 0) {
+        return {
+          ok: true,
+          user_id: String(userRow.id),
+          wallet_balance: nextWallet,
+          escrow_locked_balance: nextLocked,
+          free_balance: Math.max(0, nextWallet - nextLocked),
+          tx_recorded: false,
+        };
+      }
+      // CAS conflict — retry fresh read
+    }
+    return { ok: false, error: 'WALLET_CONFLICT_RETRY_FAILED' };
   }
-  const result = typeof data === 'object' && data !== null ? data : { ok: false, error: 'INVALID_RPC_RESULT' };
-  return {
-    ok: Boolean(result.ok),
-    user_id: result.user_id ? String(result.user_id) : undefined,
-    wallet_balance: result.wallet_balance !== undefined ? Number(result.wallet_balance) : undefined,
-    escrow_locked_balance: result.escrow_locked_balance !== undefined ? Number(result.escrow_locked_balance) : undefined,
-    free_balance: result.free_balance !== undefined ? Number(result.free_balance) : undefined,
-    tx_recorded: Boolean(result.ok) ? txRecorded : false,
-    error: result.error ? String(result.error) : undefined,
-  };
+
+  return { ok: false, error: lastError?.message || 'USER_NOT_FOUND' };
 }
 
 export interface SupabaseDocSnapshot {

@@ -1325,6 +1325,13 @@ export default function App() {
         return;
       }
 
+      const qTab = (parsedUrl?.searchParams.get('tab') || '').trim().toLowerCase();
+      if (qTab && ['receipts', 'manage_users', 'kyc', 'support', 'finance', 'deals', 'users', 'readiness'].includes(qTab)) {
+        setPendingAdminTab(qTab as any);
+        setView('admin');
+        return;
+      }
+
       if (qView && ['dashboard', 'deals', 'wallet', 'messages', 'profile', 'support', 'notifications', 'dispute', 'detail', 'admin'].includes(qView)) {
         setView(qView);
       } else if (payload.kind === 'wallet') {
@@ -11498,6 +11505,12 @@ function AdminPanelView({
         const exists = prev.some((x) => x.id === r.id);
         return exists ? prev.map((x) => (x.id === r.id ? { ...x, ...r } : x)) : [r, ...prev];
       });
+      if (r.source_table === 'wallet_requests') {
+        setManualSlips((prev) => {
+          const exists = prev.some((x) => x.id === r.id);
+          return exists ? prev.map((x) => (x.id === r.id ? { ...x, ...r } : x)) : [r, ...prev];
+        });
+      }
     });
 
     const offTicket = realtimeClient.on('ticket:updated', (payload: any) => {

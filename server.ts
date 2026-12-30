@@ -1990,6 +1990,201 @@ async function bootstrap() {
     }
   };
 
+  const claimReceiptRowAtomic = async (
+    sb: any,
+    table: 'wallet_requests' | 'pending_receipts',
+    rowId: string,
+    payload: Record<string, any>
+  ): Promise<{ claimed: boolean; error?: any }> => {
+    const patch: Record<string, any> = { ...payload };
+    let usedUpperStatus = false;
+
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const { data: claimedRows, error: claimErr } = await sb
+        .from(table)
+        .update(patch)
+        .eq('id', rowId)
+        .in('status', ['pending', 'PENDING'])
+        .select('id, status');
+
+      if (!claimErr) {
+        return { claimed: Array.isArray(claimedRows) && claimedRows.length > 0 };
+      }
+
+      const msg = String(claimErr?.message || '');
+      const code = String(claimErr?.code || '').toUpperCase();
+      console.warn(`[receipt-claim] ${table}/${rowId} attempt ${attempt + 1} failed (${code}):`, msg);
+
+      // Missing column on legacy schema -> drop offending column and retry atomically
+      const missColMatch =
+        msg.match(/Could not find the '([^']+)' column/i) ||
+        msg.match(/column "([^"]+)" of relation/i) ||
+        msg.match(/column [a-z_]+\.([a-z0-9_]+) does not exist/i);
+      if (missColMatch?.[1] && missColMatch[1] !== 'status' && missColMatch[1] in patch) {
+        delete patch[missColMatch[1]];
+        continue;
+      }
+
+      // Legacy bigint mismatch on admin_id -> drop admin_id (it stays inside JSONB data)
+      if ((code === '42804' || code === '22P02' || /is of type bigint|invalid input syntax for type bigint/i.test(msg)) && 'admin_id' in patch) {
+        delete patch.admin_id;
+        continue;
+      }
+
+      // Legacy uppercase status check constraint (e.g. APPROVED / REJECTED)
+      if ((code === '23514' || /check constraint/i.test(msg)) && !usedUpperStatus && typeof patch.status === 'string') {
+        usedUpperStatus = true;
+        patch.status = patch.status.toUpperCase();
+        continue;
+      }
+
+      return { claimed: false, error: claimErr };
+    }
+
+    return { claimed: false, error: new Error(`CLAIM_RETRY_EXHAUSTED:${table}:${rowId}`) };
+  };
+
+  const revertReceiptRowAtomic = async (
+    sb: any,
+    table: 'wallet_requests' | 'pending_receipts',
+    rowId: string,
+    origRow: Record<string, any>
+  ) => {
+    const patch: Record<string, any> = {
+      status: String(origRow?.status || 'pending'),
+      amount: Math.max(0, Math.round(Number(origRow?.amount || 0))),
+      data: { ...origRow, status: String(origRow?.status || 'pending') },
+      updated_at: new Date().toISOString(),
+    };
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const { error } = await sb.from(table).update(patch).eq('id', rowId);
+      if (!error) return;
+      const msg = String(error?.message || '');
+      const missColMatch =
+        msg.match(/Could not find the '([^']+)' column/i) ||
+        msg.match(/column "([^"]+)" of relation/i);
+      if (missColMatch?.[1] && missColMatch[1] !== 'status' && missColMatch[1] in patch) {
+        delete patch[missColMatch[1]];
+        continue;
+      }
+      if (/check constraint/i.test(msg) && typeof patch.status === 'string' && patch.status === patch.status.toLowerCase()) {
+        patch.status = patch.status.toUpperCase();
+        continue;
+      }
+      console.warn(`[receipt-revert] failed for ${table}/${rowId}:`, msg);
+      return;
+    }
+  };
+
+  const notifyAdminsOfNewReceipt = async (receipt: Record<string, any>, opts?: { kindLabel?: string; tab?: 'receipts' | 'finance' }) => {
+    try {
+      const rid = String(receipt.id || `rcpt_${Date.now()}`);
+      const rType = String(receipt.type || 'wallet');
+      const isWithdraw = rType === 'withdraw';
+      const amt = Math.max(0, Math.round(Number(receipt.amount || 0)));
+      const contractId = String(
+        receipt.contract_id || (rType === 'contract' || rType === 'milestone' || rType === 'extra_edit' ? receipt.related_id || '' : '')
+      ).trim();
+      const userName = String(receipt.user_name || receipt.full_name || receipt.user_id || 'کاربر میانجی');
+      const userPhone = String(receipt.phone || receipt.phone_number || '').trim();
+      const refCode = String(receipt.ref_code || '').trim();
+      const transferTime = String(receipt.transfer_time || '').trim();
+      const sourceLabel = String(receipt.source || '').toLowerCase() === 'bot' ? 'ربات تلگرام' : 'وب‌سایت';
+
+      const kindLabel =
+        opts?.kindLabel ||
+        (rType === 'withdraw'
+          ? 'درخواست برداشت وجه'
+          : rType === 'contract'
+            ? 'فیش پرداخت معامله'
+            : rType === 'milestone'
+              ? 'فیش پرداخت مرحله قرارداد'
+              : rType === 'extra_edit'
+                ? 'فیش اصلاحیه اضافه'
+                : 'فیش شارژ کیف پول');
+
+      const tab = opts?.tab || (isWithdraw ? 'finance' : 'receipts');
+      const navUrl = `/?tab=${tab}`;
+      const title = isWithdraw ? `درخواست برداشت جدید` : `فیش واریز جدید برای بررسی`;
+      const summaryParts = [
+        `${kindLabel}`,
+        `مبلغ: ${amt.toLocaleString()} تومان`,
+        `کاربر: ${userName}${userPhone ? ` (${userPhone})` : ''}`,
+        contractId ? `معامله: ${contractId}` : '',
+        refCode ? `کد پیگیری: ${refCode}` : '',
+        transferTime ? `ساعت: ${transferTime}` : '',
+        `منبع: ${sourceLabel}`,
+      ].filter(Boolean);
+      const body = summaryParts.join(' • ');
+
+      const publicBase = String(
+        process.env.APP_URL || process.env.APP_PUBLIC_URL || process.env.PUBLIC_APP_URL || process.env.RENDER_EXTERNAL_URL || ''
+      )
+        .trim()
+        .replace(/\/+$/, '');
+      const fullLink = publicBase ? `${publicBase}${navUrl}` : '';
+
+      const tgLines = [
+        `🔔 <b>${escapeTelegramHtml(title)}</b>`,
+        `📌 نوع: <b>${escapeTelegramHtml(kindLabel)}</b>`,
+        `💰 مبلغ: <b>${escapeTelegramHtml(amt.toLocaleString())} تومان</b>`,
+        `👤 کاربر: ${escapeTelegramHtml(userName)}${userPhone ? ` (${escapeTelegramHtml(userPhone)})` : ''}`,
+        contractId ? `🧾 معامله: <code>${escapeTelegramHtml(contractId)}</code>` : '',
+        refCode ? `🔢 کد پیگیری: <code>${escapeTelegramHtml(refCode)}</code>` : '',
+        transferTime ? `🕒 ساعت واریز: ${escapeTelegramHtml(transferTime)}` : '',
+        `📍 منبع: ${escapeTelegramHtml(sourceLabel)}`,
+        fullLink ? `\n<a href="${escapeTelegramHtml(fullLink)}">مشاهده و بررسی در پنل مدیریت</a>` : '',
+      ].filter(Boolean);
+      const tgHtml = tgLines.join('\n');
+
+      const allUsers = await getAllUsersMerged().catch(() => []);
+      const staffUsers = allUsers.filter((u: any) => {
+        if (!u) return false;
+        const role = String(u.role || '').toLowerCase();
+        if (role === 'owner') return true;
+        if (!isStaffRole(role)) return false;
+        return hasAnyAdminPermission(u, isWithdraw ? ['manage_finance'] : ['manage_receipts', 'manage_finance']);
+      });
+
+      const staffUserIds = new Set<string>();
+      const staffChatIds = new Set<string>();
+      for (const s of staffUsers) {
+        if (s?.id) staffUserIds.add(String(s.id));
+        collectTelegramChatIds(s).forEach((cid) => staffChatIds.add(cid));
+      }
+
+      const envOwnerId = String(process.env.OWNER_ID || '').trim();
+      const envAdminId = String(process.env.ADMIN_ID || '').trim();
+      if (/^-?\d{4,20}$/.test(envOwnerId)) {
+        staffChatIds.add(envOwnerId);
+        if (staffUserIds.size === 0) staffUserIds.add(envOwnerId);
+      }
+      if (/^-?\d{4,20}$/.test(envAdminId)) {
+        staffChatIds.add(envAdminId);
+      }
+
+      const tasks: Promise<any>[] = [];
+      for (const staffUid of staffUserIds) {
+        tasks.push(
+          pushUserNotification(staffUid, title, body, undefined, {
+            kind: 'wallet',
+            url: navUrl,
+            tag: `mianji-new-receipt-${rid}`,
+            contract_id: contractId || undefined,
+          })
+        );
+      }
+      for (const cid of staffChatIds) {
+        tasks.push(sendDirectTelegramReceiptNotice(cid, tgHtml));
+      }
+      if (tasks.length > 0) {
+        await Promise.allSettled(tasks);
+      }
+    } catch (err: any) {
+      console.warn('[admin-receipt-notify] failed:', err?.message || err);
+    }
+  };
+
   const sendTelegramDocumentBuffer = async (params: {
     chatId: unknown;
     filename: string;
@@ -4831,6 +5026,9 @@ async function bootstrap() {
             wsBroadcastUser(uid, 'wallet:updated', { userId: uid, balances });
           }
           void wsBroadcastAdmins('receipt:updated', { receipt: entry, userId: uid });
+          if (nextStatus === 'pending' && prevStatus === '') {
+            void notifyAdminsOfNewReceipt(entry);
+          }
           return res.json({ success: true, receipt: entry, ...(balances ? { balances } : {}) });
         }
 
@@ -7629,12 +7827,21 @@ async function bootstrap() {
       txType?: string;
       title?: string;
       contractId?: string | null;
-    }
+    },
+    fallbackUserIds?: string[]
   ): Promise<{ wallet_balance: number; escrow_locked_balance: number; free_balance: number; tx_recorded?: boolean }> => {
     const wDelta = Math.round(Number(walletDelta || 0));
     const lDelta = Math.round(Number(lockedDelta || 0));
     if (supabaseState.ready && supabaseState.client) {
-      const res = await adjustWalletAtomicRpc(supabaseState.client, uid, wDelta, lDelta, requireFreeCheck, txMeta);
+      const res = await adjustWalletAtomicRpc(
+        supabaseState.client,
+        uid,
+        wDelta,
+        lDelta,
+        requireFreeCheck,
+        txMeta,
+        fallbackUserIds
+      );
       if (!res.ok) {
         const errCode = String(res.error || '');
         if (errCode.includes('INSUFFICIENT_FREE_BALANCE') || errCode.includes('LOCKED_EXCEEDS_WALLET')) {
@@ -11896,6 +12103,9 @@ async function bootstrap() {
       void wsBroadcastAdmins('wallet:updated', { userId: uid, request: record });
       if (reqType === 'deposit') {
         void wsBroadcastAdmins('receipt:updated', { receipt: { ...record, type: 'wallet', source_table: 'wallet_requests' }, userId: uid });
+        void notifyAdminsOfNewReceipt({ ...record, type: 'wallet' }, { kindLabel: 'فیش شارژ کیف پول', tab: 'receipts' });
+      } else {
+        void notifyAdminsOfNewReceipt({ ...record, type: 'withdraw' }, { kindLabel: 'درخواست برداشت وجه', tab: 'finance' });
       }
       res.json({
         success: true,
@@ -12051,35 +12261,38 @@ async function bootstrap() {
       let txRecordedByRpc = false;
       if (supabaseState.ready && supabaseState.client && firestore) {
         const sb = supabaseState.client;
-        // Atomic status claim: WHERE id = :id AND status = 'pending' prevents double-approval races
-        const { data: claimedRows, error: claimErr } = await sb
-          .from('wallet_requests')
-          .update({
-            status: decision,
-            amount: amt,
-            admin_id: String(authResult.actor.id),
-            data: updatedSlip,
-            updated_at: decidedAt,
-          })
-          .eq('id', reqId)
-          .eq('status', 'pending')
-          .select('id, status');
-        if (claimErr) {
-          throw new Error(claimErr.message || 'خطا در به‌روزرسانی اتمیک وضعیت درخواست');
+        const fallbackUids = collectTelegramChatIds(slip, targetUser, targetUid);
+        // Atomic schema-adaptive status claim: WHERE id = :id AND status IN ('pending','PENDING')
+        const claimRes = await claimReceiptRowAtomic(sb, 'wallet_requests', reqId, {
+          status: decision,
+          amount: amt,
+          admin_id: String(authResult.actor.id),
+          data: updatedSlip,
+          updated_at: decidedAt,
+        });
+        if (claimRes.error) {
+          throw new Error(claimRes.error.message || 'خطا در به‌روزرسانی اتمیک وضعیت درخواست');
         }
-        if (!Array.isArray(claimedRows) || claimedRows.length === 0) {
+        if (!claimRes.claimed) {
           return res.status(409).json({ success: false, error: 'این درخواست قبلاً بررسی شده است.' });
         }
 
         if (decision === 'approved') {
           try {
             if (slip.type === 'deposit') {
-              const adj = await adjustUserWalletAtomic(targetUid, amt, 0, false, {
-                txId: `wr_dep_${reqId}`,
-                txType: 'deposit',
-                title: slip.ref_code ? `تایید واریز فیش ${slip.ref_code}` : 'تایید واریز فیش بانکی',
-                contractId: reqId,
-              });
+              const adj = await adjustUserWalletAtomic(
+                targetUid,
+                amt,
+                0,
+                false,
+                {
+                  txId: `wr_dep_${reqId}`,
+                  txType: 'deposit',
+                  title: slip.ref_code ? `تایید واریز فیش ${slip.ref_code}` : 'تایید واریز فیش بانکی',
+                  contractId: reqId,
+                },
+                fallbackUids
+              );
               nextWallet = adj.wallet_balance;
               txRecordedByRpc = adj.tx_recorded !== false;
             } else {
@@ -12087,21 +12300,24 @@ async function bootstrap() {
               if (amt > available) {
                 throw new Error('INSUFFICIENT_AVAILABLE');
               }
-              const adj = await adjustUserWalletAtomic(targetUid, -amt, 0, false, {
-                txId: `wr_wd_${reqId}`,
-                txType: 'withdraw',
-                title: `تسویه برداشت ${slip.ref_code || slip.id}`,
-                contractId: reqId,
-              });
+              const adj = await adjustUserWalletAtomic(
+                targetUid,
+                -amt,
+                0,
+                false,
+                {
+                  txId: `wr_wd_${reqId}`,
+                  txType: 'withdraw',
+                  title: `تسویه برداشت ${slip.ref_code || slip.id}`,
+                  contractId: reqId,
+                },
+                fallbackUids
+              );
               nextWallet = adj.wallet_balance;
               txRecordedByRpc = adj.tx_recorded !== false;
             }
           } catch (rpcErr: any) {
-            // Revert claim back to pending if balance mutation fails
-            await sb
-              .from('wallet_requests')
-              .update({ status: 'pending', data: { ...slip, status: 'pending' }, updated_at: new Date().toISOString() })
-              .eq('id', reqId);
+            await revertReceiptRowAtomic(sb, 'wallet_requests', reqId, slip);
             if (rpcErr?.message === 'INSUFFICIENT_AVAILABLE') {
               return res.status(400).json({ success: false, error: 'موجودی قابل برداشت کاربر دیگر کافی نیست.' });
             }
@@ -12180,19 +12396,23 @@ async function bootstrap() {
       }
 
       if (decision === 'approved' && !txRecordedByRpc) {
-        await recordTransaction(firestore, {
-          user_id: targetUid,
-          contract_id: reqId,
-          amount: amt,
-          type: slip.type === 'deposit' ? 'deposit' : 'withdraw',
-          status: 'completed',
-          description:
-            slip.type === 'deposit'
-              ? slip.ref_code
-                ? `تایید واریز فیش ${slip.ref_code}`
-                : 'تایید واریز فیش بانکی'
-              : `تسویه برداشت ${slip.ref_code || slip.id}`,
-        });
+        try {
+          await recordTransaction(firestore, {
+            user_id: targetUid,
+            contract_id: reqId,
+            amount: amt,
+            type: slip.type === 'deposit' ? 'deposit' : 'withdraw',
+            status: 'completed',
+            description:
+              slip.type === 'deposit'
+                ? slip.ref_code
+                  ? `تایید واریز فیش ${slip.ref_code}`
+                  : 'تایید واریز فیش بانکی'
+                : `تسویه برداشت ${slip.ref_code || slip.id}`,
+          });
+        } catch (txLogErr: any) {
+          console.warn('[wallet-requests/decide] secondary tx log failed (balance already updated):', txLogErr?.message || txLogErr);
+        }
       }
 
       memoryWalletRequests.set(reqId, updatedSlip);
@@ -12962,6 +13182,7 @@ async function bootstrap() {
       wsBroadcastRoom(`contract:${cid}`, 'deal:updated', { contract: updatedDeal });
       void wsBroadcastAdmins('receipt:updated', { receipt, userId: uid });
       void wsBroadcastAdmins('deal:updated', { contract: updatedDeal });
+      void notifyAdminsOfNewReceipt(receipt, { kindLabel: 'فیش پرداخت معامله', tab: 'receipts' });
 
       void recordAuditLog(
         actor,
@@ -13437,24 +13658,19 @@ async function bootstrap() {
         ...(decision === 'rejected' && rejectReason ? { reject_reason: rejectReason } : {}),
       };
 
-      // Step 1: Atomic conditional status claim WHERE id = :id AND status = 'pending' (prevents double-charging races)
+      // Step 1: Atomic schema-adaptive conditional status claim WHERE id = :id AND status IN ('pending','PENDING')
       if (supabaseState.ready && supabaseState.client) {
         const sb = supabaseState.client;
-        const { data: claimedRows, error: claimErr } = await sb
-          .from('pending_receipts')
-          .update({
-            status: decision,
-            amount: amt,
-            data: updatedReceipt,
-            updated_at: nowIso,
-          })
-          .eq('id', receiptId)
-          .eq('status', 'pending')
-          .select('id, status');
-        if (claimErr) {
-          throw new Error(claimErr.message || 'خطا در ثبت اتمیک وضعیت فیش');
+        const claimRes = await claimReceiptRowAtomic(sb, 'pending_receipts', receiptId, {
+          status: decision,
+          amount: amt,
+          data: updatedReceipt,
+          updated_at: nowIso,
+        });
+        if (claimRes.error) {
+          throw new Error(claimRes.error.message || 'خطا در ثبت اتمیک وضعیت فیش');
         }
-        if (!Array.isArray(claimedRows) || claimedRows.length === 0) {
+        if (!claimRes.claimed) {
           return res.status(409).json({ success: false, error: 'این فیش قبلاً بررسی شده است.' });
         }
       }
@@ -13466,27 +13682,27 @@ async function bootstrap() {
           rType === 'wallet'
             ? `تایید فیش واریز شارژ کیف پول${receipt.transfer_time ? ` (ساعت ${receipt.transfer_time})` : ''}`
             : `تایید فیش کارت‌به‌کارت معامله ${dealIdRef}${receipt.transfer_time ? ` (ساعت ${receipt.transfer_time})` : ''}`;
+        const fallbackUids = collectTelegramChatIds(receipt, targetUid);
         try {
-          balances = await adjustUserWalletAtomic(targetUid, amt, lockDelta, false, {
-            txId: `rcpt_dep_${receiptId}`,
-            txType: 'deposit',
-            title: txTitle,
-            contractId: dealIdRef || receiptId,
-          });
+          balances = await adjustUserWalletAtomic(
+            targetUid,
+            amt,
+            lockDelta,
+            false,
+            {
+              txId: `rcpt_dep_${receiptId}`,
+              txType: 'deposit',
+              title: txTitle,
+              contractId: dealIdRef || receiptId,
+            },
+            fallbackUids
+          );
           if (supabaseState.ready && supabaseState.client) {
             txRecordedByRpc = balances.tx_recorded !== false;
           }
         } catch (rpcErr) {
           if (supabaseState.ready && supabaseState.client) {
-            await supabaseState.client
-              .from('pending_receipts')
-              .update({
-                status: 'pending',
-                amount: baseAmt,
-                data: { ...receipt, status: 'pending', amount: baseAmt },
-                updated_at: new Date().toISOString(),
-              })
-              .eq('id', receiptId);
+            await revertReceiptRowAtomic(supabaseState.client, 'pending_receipts', receiptId, receipt);
           }
           throw rpcErr;
         }
@@ -13509,6 +13725,8 @@ async function bootstrap() {
               type: 'deposit',
               status: 'completed',
               description: txTitle,
+            }).catch((txErr: any) => {
+              console.warn('[receipts/decide] secondary deposit tx log failed:', txErr?.message || txErr);
             })
           );
         }
@@ -13521,6 +13739,8 @@ async function bootstrap() {
               type: 'escrow_lock',
               status: 'completed',
               description: `قفل امن وجه از فیش کارت‌به‌کارت ${dealIdRef || receiptId}`,
+            }).catch((txErr: any) => {
+              console.warn('[receipts/decide] secondary escrow_lock tx log failed:', txErr?.message || txErr);
             })
           );
         }
